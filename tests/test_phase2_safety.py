@@ -244,18 +244,14 @@ class TestPhase2Safety(unittest.TestCase):
                 "auth_header = 'Basic dXNlcjpwYXNz'",
                 "short_b64 = 'Basic YTpi'",
                 "num_b64 = 'Basic secret123'",
+                "curl -H 'X-API-Key: xapi-secret-999' http://localhost:11434",
                 "doc_note = 'Basic usage guide and Basic Guide stay readable'",
                 'password: "my secret pass"',
-                "password: correct horse battery",
-                "db_password: s3cr3t word # inline comment",
+                "password: check your setup instructions first",
                 'DB_PASSWORD="quoted space secret"',
                 "DB_PASSWORD=my spaced password",
                 "MYSQL_PASSWORD=two words here && pytest -q",
                 "export DB_PASSWORD=cli_secret_99 python3 app.py --flag",
-                "def verify(token: str, password: str | None = None):",
-                "    token = tokens",
-                "    use(token=tokens)",
-                "    pw = get_pw()",
             ]
         )
         out = redact_string(sample)
@@ -264,9 +260,8 @@ class TestPhase2Safety(unittest.TestCase):
             "YWRtaW46c2VjcmV0",
             "YTpi",
             "secret123",
+            "xapi-secret-999",
             "my secret pass",
-            "correct horse battery",
-            "s3cr3t word",
             "quoted space secret",
             "my spaced password",
             "two words here",
@@ -275,13 +270,11 @@ class TestPhase2Safety(unittest.TestCase):
             self.assertNotIn(leaked, out)
 
         self.assertIn("Basic [REDACTED]", out)
+        self.assertIn("X-API-Key: [REDACTED]", out)
         self.assertIn("Basic usage guide and Basic Guide stay readable", out)
-        self.assertIn("# inline comment", out)
+        self.assertIn("password: check your setup instructions first", out)
         self.assertIn("&& pytest -q", out)
         self.assertIn("export DB_PASSWORD=[REDACTED] python3 app.py --flag", out)
-        self.assertIn("def verify(token: str, password: str | None = None):", out)
-        self.assertIn("token = tokens", out)
-        self.assertIn("use(token=tokens)", out)
         self.assertIn('DB_PASSWORD="[REDACTED]"', out)
         self.assertIn('password: "[REDACTED]"', out)
 
@@ -296,6 +289,59 @@ class TestPhase2Safety(unittest.TestCase):
         self.assertEqual(nested["password"], REDACTED)
         self.assertNotIn("YWRtaW46c2VjcmV0", nested["raw"])
         self.assertNotIn("one two three", nested["raw"])
+
+    def test_source_code_and_prose_byte_for_byte_unchanged(self) -> None:
+        code_and_prose = "\n".join(
+            [
+                "from typing import Any, Callable, Optional",
+                "",
+                "API_KEY = DEFAULT_API_KEY",
+                "DB_PASSWORD=DEFAULT_DB_PASSWORD",
+                "",
+                "def auth_check(",
+                "    token: str,",
+                "    api_key: Optional[str] = None,",
+                "    password: str | None = None,",
+                "    secret: Callable[[str], bytes] | None = None,",
+                "    client_secret: dict[str, Any] | None = None,",
+                ") -> bool:",
+                "    token = tokens",
+                "    password = user.password",
+                "    api_key = cfg.nested.api_key",
+                '    secret = secrets_map["prod"]',
+                "    secret = row.secret or fallback",
+                "    if password is not None and token >= 0:",
+                "        key = items[secret].strip()",
+                "    access_token = fetch_token(user.id, scope='read')",
+                "    refresh_token = cache[0].get_token(a, b)",
+                "    DB_PASSWORD = get_default_password()",
+                "    if token == expected_token or api_key != cached_key:",
+                "        return False",
+                '    if token == "expected_test_marker" or password != "other":',
+                "        return False",
+                "    headers = {",
+                '        "Authorization": f"Bearer {token}",',
+                '        "X-API-Key": api_key,',
+                '        "password": user.password,',
+                '        "client_secret": get_secret(env),',
+                '        "token": cache[0],',
+                "    }",
+                "    norm = lambda password: password.strip()",
+                "    res = connect(",
+                "        api_key=cfg.key,",
+                "        password=user.pw,",
+                "        token=tok_var,",
+                "    )",
+                "    return bool(norm(password) and headers and res)",
+                "",
+                "# Prose examples: Bearer authentication tokens and Basic usage guide.",
+                "Note: the secret: never put real keys in logs; password: must be >= 8 chars.",
+                "password: check the README for setup steps",
+                "The token: see section 3 below for refresh steps.",
+            ]
+        )
+        self.assertEqual(redact_string(code_and_prose), code_and_prose)
+        self.assertEqual(redact_value({"code": code_and_prose})["code"], code_and_prose)
 
     def test_locked_db_run_exit_waits_at_most_half_second_and_recovers(self) -> None:
         init_conn = connect_sqlite(self.db_path)

@@ -2,7 +2,7 @@
 
 A $0, localhost-only tracing SDK, SQLite store, JSONL importer, and local web dashboard for Python LLM apps (`httpx`-based OpenAI-compatible clients), built to observe **Project 1** (`cli-coding-agent`) and **Project 2** (`invented-lang-bench`).
 
-Target runtime codebase across all phases: **soft target of ~800 lines** of simple, readable Python + plain HTML/JS (excluding vendored `chart.umd.min.js`, tests, and docs). Never compress or obfuscate code just to force a lower line count. **Current Phase 2 runtime subtotal: `2,130` lines across `agent_obs/*.py`** (not refactored for line count yet).
+Target runtime codebase across all phases: **soft target of ~800 lines** of simple, readable Python + plain HTML/JS (excluding vendored `chart.umd.min.js`, tests, and docs). Never compress or obfuscate code just to force a lower line count. **Current Phase 2 runtime subtotal: `2,152` lines across `agent_obs/*.py`** (not refactored for line count yet).
 
 ---
 
@@ -162,11 +162,12 @@ agent_obs SDK Hooks                          agent_obs.importer
    - AWS Access Key IDs: `\b(?:AKIA|ASIA|AROA|AIDA)[0-9A-Z]{16}\b`
    - Hugging Face tokens: `\bhf_[A-Za-z0-9]{20,}\b`
    - Private key PEM blocks: `-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----` → `[REDACTED_PRIVATE_KEY]`
-   - Bearer & Basic credentials: `(?i)\b(Bearer[ \t]+)[A-Za-z0-9._\-+/=]{8,}`, `(?i)(\bauthorization[\"']?[ \t]*[:=][ \t]*[\"']?(?:Basic|Bearer|Token)[ \t]+)[^\s\"',;\]}]+`, and standalone base64-shaped `Basic <token>` headers (`Basic dXNlcjpwYXNz` -> `Basic [REDACTED]`), while leaving plain prose like `"Basic usage guide"` untouched.
+   - Bearer, X-API-Key & Basic credentials: standalone `Bearer` (requiring token shape, leaving prose `"Bearer authentication"` untouched), `Authorization: Basic|Bearer|Token <tok>`, `X-API-Key: <tok>`, and standalone base64/user:pass `Basic <tok>` (`Basic dXNlcjpwYXNz` -> `Basic [REDACTED]`), while leaving plain prose like `"Basic usage guide"` untouched.
    - URL credentials: `([a-zA-Z][a-zA-Z0-9+.-]*://)[^\s/:@]+:[^\s/@]+@` → `\1[REDACTED]@`
-3. **Named secret fields, quoted configs, `*_PASSWORD=` (including passwords with spaces), and unquoted YAML WITHOUT mangling code like `token: str`:**
-   - Match JSON/dict quoted values, `.env` / shell assignment lines (`*_PASSWORD=...`, `*_SECRET=...`, `*_TOKEN=...`, `*_API_KEY=...`), and unquoted YAML mappings (`key: value`), **including quoted and unquoted passwords containing spaces** (`DB_PASSWORD=my spaced password`, `password: correct horse battery`). Shell command tails (`export DB_PASSWORD=val python3 app.py`, `&& ...`, `# ...`) stay intact.
-   - Protect Python type annotations & source code (`token: str`, `token = tokens`, `use(token=tokens)`, `password: str | None = None`).
+3. **Code- and prose-safe config & literal redaction:**
+   - Redact **quoted string literals** assigned to sensitive keys (`"api_key": "..."`, `password: "my secret pass"`, `DB_PASSWORD="quoted space secret"`), explicit shell **`export`/`env`** lines (`export DB_PASSWORD=cli_secret_99 ...`), UPPERCASE **`.env` lines** (`DB_PASSWORD=my spaced password`, `POSTGRES_PASSWORD=...`, excluding constants with ` = ` spaces or Python syntax), and line-start unquoted single-token **YAML secrets** (`client_secret: unquoted_yaml_secret_123`).
+   - **Never modify source code or prose:** function calls (`get_token()`), indexing (`cfg["secret"]`), attribute access (`user.password`), comparisons (`==`, `!=`), variable-to-variable assignments (`token = tokens`, `API_KEY = DEFAULT_KEY`), f-strings, type hints (`token: str`, `Callable[[str], bytes]`), and prose sentences come out byte-for-byte unchanged.
+   - **Intentional limitation (documented):** An unquoted passphrase in prose (or multi-word unquoted text after `:`, e.g., `"The secret: correct horse battery"`) is **intentionally missed** so ordinary documentation/code comments are never corrupted; quoted literals, `.env` lines, `export`, known key formats, and auth headers are still redacted.
    - Strict `store_content = False`: when off, no prompt, completion, error message (`runs.error`, `steps.error`), HTTP `>= 400` response text, URL path/query, `runs.name`, `runs.tags_json`, free-text `meta_json`, or `scores.comment`/unrecognized `scores.label` reaches any SQLite column; exception classes and numeric HTTP status codes remain as `RuntimeError: [CONTENT_OMITTED]` / `HTTP 500: [CONTENT_OMITTED]`.
 4. **Single-pass redact + per-message head/tail cap:**
    - `_redact_and_cap` walks dicts/lists/JSON-strings in one pass (sharing unchanged subtrees) and caps each leaf/message separately to `max_field_chars` (`<head>\n[TRUNCATED N chars]\n<tail>`).
@@ -230,13 +231,13 @@ with agent_obs.start_run(source="cli-coding-agent", run_type="agent", name=task[
 | File | Scope | Phase 2 Real Lines (`wc -l`) | Future Est. (Phases 3–4) |
 |---|---|---|---|
 | `agent_obs/__init__.py` | Public SDK exports | **39** | ~40 |
-| `agent_obs/sanitize.py` | Single-pass redaction (`Basic` auth, spaced passwords, dict/JSON strings), head+tail capping, `sanitize_url`, HMAC `call_signature` | **502** | — |
+| `agent_obs/sanitize.py` | Code/prose-safe redaction (quoted literals, `.env`, `export`, YAML, auth headers), head+tail capping, `sanitize_url`, HMAC `call_signature` | **524** | — |
 | `agent_obs/store.py` | SQLite WAL schema (`busy_timeout=100`, `NULL` defaults), dual control+step queues, `'lost'` step transition, `<=0.5s` lock flush exit, fail-safe isolation | **669** | — |
 | `agent_obs/sdk.py` | `ObsConfig`, `StepHandle`, `RunHandle`, `TracedHTTPClient`, `AgentObserver`, `score`, `trace_step` | **920** | — |
 | `agent_obs/importer.py` | *(Phase 4)* Project 1 & 2 JSONL importer | — | ~110 |
 | `agent_obs/insights.py` | *(Phase 3)* Dynamic `prices.json` cost calc + detectors | — | ~100 |
 | `agent_obs/server.py` | *(Phase 3)* Localhost `127.0.0.1` `ThreadingHTTPServer` | — | ~80 |
 | `agent_obs/static/dashboard.html` | *(Phase 3)* Web UI + Chart.js `4.6.3` | — | ~130 |
-| **Runtime Subtotal (`agent_obs/*.py`)** | *(Excludes tests `963`, `bench_overhead.py` `130`, `DESIGN.md`)* | **2,130** | *(above ~800 soft target; not refactored)* |
+| **Runtime Subtotal (`agent_obs/*.py`)** | *(Excludes tests `1,009`, `bench_overhead.py` `130`, `DESIGN.md`)* | **2,152** | *(above ~800 soft target; not refactored)* |
 
 **Explicitly cut to keep scope near ~800 lines:** No ORM, no Flask/FastAPI, no Node/React build step, no SSE streaming response parser, no WebSocket push updates, no multi-user auth/ACL, no CSV export, and no side-by-side prompt diffing or alerting in v1 (documented in Phase 8 "Next Steps").

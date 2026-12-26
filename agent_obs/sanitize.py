@@ -68,7 +68,11 @@ _GH_TOKEN_RE = re.compile(
 _GOOGLE_KEY_RE = re.compile(r"\bAIza[0-9A-Za-z_-]{20,}\b")
 _AWS_KEY_ID_RE = re.compile(r"\b(?:AKIA|ASIA|AROA|AIDA)[0-9A-Z]{16}\b")
 _HF_TOKEN_RE = re.compile(r"\bhf_[A-Za-z0-9]{16,}\b")
-_BEARER_RE = re.compile(r"(?i)\b(Bearer[ \t]+)[A-Za-z0-9._\-+/=]{8,}")
+_BEARER_RE = re.compile(
+    r"\b((?i:bearer)[ \t]+)(?=[A-Za-z0-9._\-+/=]{8,}\b)"
+    r"(?=[A-Za-z0-9._\-+/=]*(?:[0-9._\-+/=]|[a-z][A-Z]|[A-Z]{2,}[a-z]))"
+    r"[A-Za-z0-9._\-+/=]+"
+)
 _BASIC_RE = re.compile(
     r"\b(Basic[ \t]+)"
     r"(?=[A-Za-z0-9._\-+/=:]{4,})"
@@ -77,7 +81,10 @@ _BASIC_RE = re.compile(
     r"[A-Za-z0-9._\-+/=]+)"
 )
 _AUTH_SCHEME_HEADER_RE = re.compile(
-    r"(?i)(\bauthorization[\"']?[ \t]*[:=][ \t]*[\"']?(?:Basic|Bearer|Token)[ \t]+)[^\s\"',;\]}]+"
+    r"(?i)(\bauthorization[\"']?[ \t]*[:=][ \t]*[\"']?(?:Basic|Bearer|Token)[ \t]+)(?![{<$])[^\s\"',;\]}{>]+"
+)
+_X_API_KEY_HEADER_RE = re.compile(
+    r"(?i)(?<![A-Za-z0-9_-])(x-api-key[ \t]*:[ \t]+)(?![{<$])[^\s\"',;\]}{>]+"
 )
 _URL_CREDS_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)[^\s/:@]+:[^\s/@]+@")
 
@@ -87,6 +94,12 @@ _SENSITIVE_FIELD_NAMES = (
     r"|api_key|apikey|x-api-key|x_api_key|authorization|client_secret|secret_key|aws_secret_access_key|"
     r"aws_session_token|access_token|refresh_token|auth_token|id_token|bearer_token|"
     r"session_token|password|passwd|private_key|secret|token)"
+)
+_ENV_UPPER_KEY_NAMES = (
+    r"(?:[A-Z0-9_]+_(?:PASSWORD|PASSWD|SECRET|SECRET_KEY|TOKEN|API_KEY|APIKEY|ACCESS_KEY|PRIVATE_KEY)"
+    r"|API_KEY|APIKEY|CLIENT_SECRET|SECRET_KEY|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|"
+    r"ACCESS_TOKEN|REFRESH_TOKEN|AUTH_TOKEN|ID_TOKEN|BEARER_TOKEN|SESSION_TOKEN|"
+    r"PASSWORD|PASSWD|PRIVATE_KEY|SECRET|TOKEN|AUTHORIZATION)"
 )
 _SENSITIVE_KEY_SUBSTRINGS = (
     "password",
@@ -100,33 +113,58 @@ _SENSITIVE_KEY_SUBSTRINGS = (
     "access_key",
     "private_key",
 )
-_KV_LINE_RE = re.compile(
-    rf"(?im)(^|[ \t,{{(])((?<![A-Za-z0-9_-])[\"']?{_SENSITIVE_FIELD_NAMES}[\"']?[ \t]*([:=])[ \t]*)((?:\"(?:[^\"\\\r\n]|\\.)*\"|'(?:[^'\\\r\n]|\\.)*'|(?![\[\{{])(?:[^\r\n,}}\[\]]|\[[^\r\n\]]*\])+))"
+
+# Rule A: quoted literals assigned to a sensitive key (never matches == comparisons or f-strings).
+_QUOTED_SECRET_RE = re.compile(
+    rf"(?im)(^|[ \t,;({{\[])((?<![A-Za-z0-9_-])[\"']?{_SENSITIVE_FIELD_NAMES}[\"']?[ \t]*(?::|(?<![=!<>])=(?![=]))[ \t]*)(\"(?:[^\"\\\r\n]|\\.)*\"|'(?:[^'\\\r\n]|\\.)*')"
+)
+# Rule B: explicit shell export / env prefixes (`export KEY=val cmd`).
+_EXPORT_SECRET_RE = re.compile(
+    rf"(?im)(^|[;&|][ \t]*)((?:export|env)[ \t]+{_SENSITIVE_FIELD_NAMES}=)(?![\"'])([^\s,;\r\n]+)"
+)
+# Rule C: unquoted UPPERCASE .env lines (`KEY=VALUE` at start of line, no spaces around `=`).
+_DOTENV_SECRET_RE = re.compile(
+    rf"(?m)^([ \t]*)({_ENV_UPPER_KEY_NAMES}=)(?![\"'])([^\r\n]+)$"
+)
+# Rule D: real unquoted YAML config lines at start of line (single non-code token).
+_YAML_LINE_SECRET_RE = re.compile(
+    rf"(?im)^([ \t]*(?:-[ \t]+)?)({_SENSITIVE_FIELD_NAMES}:[ \t]+)(?![\"'])([^\r\n]+)$"
 )
 
-# Captures quoted strings or unquoted single-line assignments for post-filtering.
-_ENV_ASSIGN_RE = re.compile(
-    rf"(?im)(^|[ \t,;({{])((?<![A-Za-z0-9_-])({_SENSITIVE_FIELD_NAMES})([ \t]*=[ \t]*))(\"(?:[^\"\\\r\n]|\\.)*\"|'(?:[^'\\\r\n]|\\.)*'|[^\r\n,;}}\])]+)"
-)
-_ENV_CMD_PREFIX_RE = re.compile(r"(?:^|[;&|][ \t]*)(?:export|env)[ \t]+$", re.IGNORECASE)
 _SHELL_SPLIT_RE = re.compile(
     r"[ \t]+(?:&&|\|\||#|[A-Za-z_][A-Za-z0-9_]*=)|[ \t]+(?=python\d*|pytest|node|bash|sh|zsh|git|curl|pip|uv\b)"
 )
-_PY_EXPR_RHS_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_.]*\(|==|!=|\b(?:if|else)\b|[ \t]\+[ \t]")
+_PY_CALL_OR_INDEX_RE = re.compile(r"[()\[\]{}]|==|!=|<=|>=")
+_DOTTED_ATTR_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+$")
 _NORM_KEY_RE = re.compile(r"[^a-z0-9_]")
-_PY_LOWER_IDENT_RE = re.compile(r"[a-z_][a-z0-9_.]*")
+_UPPER_IDENT_RE = re.compile(r"^[A-Z_][A-Z0-9_]*$")
+_SINGLE_WORD_CLASS_RE = re.compile(r"^[A-Z][A-Za-z]*$")
 
-# Source-code annotations and benign placeholders that must never be redacted as secrets.
-_PY_TYPE_HINT_RE = re.compile(
-    r"^(?:None|str|int|bool|float|bytes|bytearray|object|dict|list|set|tuple|"
-    r"Any|Optional|Union|Sequence|Mapping|Callable|Literal)"
-    r"(?:\[[^\r\n\]]*\])?"
-    r"(?:\s*\|\s*(?:None|str|int|bool|float|bytes|Any))?"
-    r"(?:\s*=\s*(?:None|True|False|\"\"|''|b\"\"|b''|0|\[\]|\{\}))?"
-    r"\s*(?:\).*|[:,]?)$"
-)
-_BENIGN_EQ_RE = re.compile(
-    r"^(?:None|True|False|\"\"|''|\[REDACTED\]|[A-Za-z_][A-Za-z0-9_.]*\([^)]*\)|[A-Za-z_][A-Za-z0-9_.]*\[[^\]]*\])$"
+_PY_BUILTIN_TYPES = frozenset(
+    {
+        "none",
+        "str",
+        "int",
+        "bool",
+        "float",
+        "bytes",
+        "bytearray",
+        "object",
+        "dict",
+        "list",
+        "set",
+        "tuple",
+        "any",
+        "optional",
+        "union",
+        "sequence",
+        "mapping",
+        "callable",
+        "literal",
+        "type",
+        "final",
+        "classvar",
+    }
 )
 
 
@@ -146,106 +184,88 @@ def _strip_yaml_comment(raw: str) -> tuple[str, str]:
     return raw.rstrip(), ""
 
 
-def _replace_kv_match(m: re.Match[str]) -> str:
-    prefix, lhs, sep, raw_rhs = m.group(1), m.group(2), m.group(3), m.group(4)
-    if sep == "=":
+def _replace_quoted_secret(m: re.Match[str]) -> str:
+    prefix, lhs, qval = m.group(1), m.group(2), m.group(3)
+    q = qval[0]
+    inner = qval[1:-1]
+    if not inner or REDACTED in inner:
         return m.group(0)
+    if inner.startswith(("{", "${", "<")) and inner.endswith(("}", ">")):
+        return m.group(0)
+    return f"{prefix}{lhs}{q}{REDACTED}{q}"
+
+
+def _replace_export_secret(m: re.Match[str]) -> str:
+    prefix, lhs, val = m.group(1), m.group(2), m.group(3)
+    if not val or val in {REDACTED, "None", "True", "False", "null"}:
+        return m.group(0)
+    if val.startswith(("${", "$")):
+        return m.group(0)
+    return f"{prefix}{lhs}{REDACTED}"
+
+
+def _replace_dotenv_secret(m: re.Match[str]) -> str:
+    indent, lhs, raw_rhs = m.group(1), m.group(2), m.group(3)
+    split_m = _SHELL_SPLIT_RE.search(raw_rhs)
+    if split_m is not None:
+        val = raw_rhs[: split_m.start()]
+        tail = raw_rhs[split_m.start() :]
+    else:
+        val = raw_rhs.rstrip()
+        tail = raw_rhs[len(val) :]
+    if not val or val in {REDACTED, "None", "True", "False", "null"}:
+        return m.group(0)
+    if val.lower() in {"basic [redacted]", "bearer [redacted]", "token [redacted]"}:
+        return m.group(0)
+    if val.endswith((",", ")")) or _PY_CALL_OR_INDEX_RE.search(val) or _DOTTED_ATTR_RE.match(val):
+        return m.group(0)
+    if _UPPER_IDENT_RE.match(val):
+        return m.group(0)
+    return f"{indent}{lhs}{REDACTED}{tail}"
+
+
+def _replace_yaml_line_secret(m: re.Match[str]) -> str:
+    prefix, lhs, raw_rhs = m.group(1), m.group(2), m.group(3)
     val_part, comment_part = _strip_yaml_comment(raw_rhs)
     val = val_part.strip()
     if not val or val in {"~", "null", "NULL", "None", "true", "false", REDACTED}:
         return m.group(0)
     if val.lower() in {"basic [redacted]", "bearer [redacted]", "token [redacted]"}:
         return m.group(0)
-
-    if val[0] in ('"', "'") and len(val) >= 2 and val[-1] == val[0]:
-        inner = val[1:-1]
-        if not inner or REDACTED in inner:
-            return m.group(0)
-        q = val[0]
-        return f"{prefix}{lhs}{q}{REDACTED}{q}{comment_part}"
-
-    # Preserve Python type annotations such as `token: str` or `secret: bytes`.
-    candidate = val.rstrip(")") if ")" in val and "(" not in val else val
-    if _PY_TYPE_HINT_RE.match(candidate) or val.endswith(":"):
+    # Never alter multi-word prose, code syntax, type annotations, or trailing commas.
+    if " " in val or "\t" in val:
+        return m.group(0)
+    if val.startswith(("[", "{", "(", "<")) or val.endswith((",", ":", ")")):
+        return m.group(0)
+    if _PY_CALL_OR_INDEX_RE.search(val) or _DOTTED_ATTR_RE.match(val):
+        return m.group(0)
+    if val.lower() in _PY_BUILTIN_TYPES or _SINGLE_WORD_CLASS_RE.match(val):
         return m.group(0)
     return f"{prefix}{lhs}{REDACTED}{comment_part}"
 
 
-def _should_preserve_ident_eq(key_name: str, eq_part: str, prefix: str, token: str) -> bool:
-    if _BENIGN_EQ_RE.match(token):
-        return True
-    is_python_ident = bool(_PY_LOWER_IDENT_RE.fullmatch(token))
-    has_eq_spaces = eq_part.startswith((" ", "\t")) or eq_part.endswith((" ", "\t"))
-    return is_python_ident and (
-        has_eq_spaces or prefix in {"(", "{"} or token == f"{key_name.lower()}s"
-    )
-
-
-def _replace_env_assign(m: re.Match[str]) -> str:
-    prefix, lhs, key_name, eq_part, raw_val = (
-        m.group(1),
-        m.group(2),
-        m.group(3),
-        m.group(4),
-        m.group(5),
-    )
-    if not raw_val:
-        return m.group(0)
-    if raw_val[0] in ('"', "'") and len(raw_val) >= 2 and raw_val[-1] == raw_val[0]:
-        inner = raw_val[1:-1]
-        if not inner or REDACTED in inner:
-            return m.group(0)
-        q = raw_val[0]
-        return f"{prefix}{lhs}{q}{REDACTED}{q}"
-
-    # Keep trailing command in `export KEY=val cmd` or args in `fn(key=val, ...)`.
-    line_start = m.string.rfind("\n", 0, m.start()) + 1
-    before_lhs = m.string[line_start : m.start() + len(prefix)]
-    if _ENV_CMD_PREFIX_RE.search(before_lhs) or prefix in {"(", "{"}:
-        parts = re.split(r"([ \t]+)", raw_val, maxsplit=1)
-        first_tok = parts[0]
-        rest = "".join(parts[1:])
-        if not first_tok or _should_preserve_ident_eq(key_name, eq_part, prefix, first_tok):
-            return m.group(0)
-        return f"{prefix}{lhs}{REDACTED}{rest}"
-
-    split_m = _SHELL_SPLIT_RE.search(raw_val)
-    if split_m is not None:
-        val = raw_val[: split_m.start()]
-        tail = raw_val[split_m.start() :]
-    else:
-        val = raw_val.rstrip()
-        tail = raw_val[len(val) :]
-
-    if not val or val in {REDACTED, "None", "True", "False", "null"}:
-        return m.group(0)
-    if val.lower() in {"basic [redacted]", "bearer [redacted]", "token [redacted]"}:
-        return m.group(0)
-    if " " not in val and "\t" not in val:
-        if _should_preserve_ident_eq(key_name, eq_part, prefix, val):
-            return m.group(0)
-        return f"{prefix}{lhs}{REDACTED}{tail}"
-
-    has_eq_spaces = eq_part.startswith((" ", "\t")) or eq_part.endswith((" ", "\t"))
-    if has_eq_spaces and _PY_EXPR_RHS_RE.search(val):
-        return m.group(0)
-    return f"{prefix}{lhs}{REDACTED}{tail}"
-
-
 def _redact_kv_lines(text: str, low_text: str) -> str:
     if "\n" not in text:
-        out = _ENV_ASSIGN_RE.sub(_replace_env_assign, text) if "=" in text else text
+        out = _EXPORT_SECRET_RE.sub(_replace_export_secret, text) if "=" in text else text
+        if "=" in out:
+            out = _DOTENV_SECRET_RE.sub(_replace_dotenv_secret, out)
+        if ":" in out or "=" in out:
+            out = _QUOTED_SECRET_RE.sub(_replace_quoted_secret, out)
         if ":" in out:
-            out = _KV_LINE_RE.sub(_replace_kv_match, out)
+            out = _YAML_LINE_SECRET_RE.sub(_replace_yaml_line_secret, out)
         return out
     lines = text.splitlines(keepends=True)
     low_lines = low_text.splitlines(keepends=True)
     changed = False
     for idx, (line, low_line) in enumerate(zip(lines, low_lines)):
         if ("=" in line or ":" in line) and any(k in low_line for k in _SENSITIVE_KEY_SUBSTRINGS):
-            new_line = _ENV_ASSIGN_RE.sub(_replace_env_assign, line) if "=" in line else line
+            new_line = _EXPORT_SECRET_RE.sub(_replace_export_secret, line) if "=" in line else line
+            if "=" in new_line:
+                new_line = _DOTENV_SECRET_RE.sub(_replace_dotenv_secret, new_line)
+            if ":" in new_line or "=" in new_line:
+                new_line = _QUOTED_SECRET_RE.sub(_replace_quoted_secret, new_line)
             if ":" in new_line:
-                new_line = _KV_LINE_RE.sub(_replace_kv_match, new_line)
+                new_line = _YAML_LINE_SECRET_RE.sub(_replace_yaml_line_secret, new_line)
             if new_line != line:
                 lines[idx] = new_line
                 changed = True
@@ -253,7 +273,7 @@ def _redact_kv_lines(text: str, low_text: str) -> str:
 
 
 def redact_string(text: str) -> str:
-    """Redact credential patterns and sensitive YAML/env values from a string."""
+    """Redact credentials, auth headers, quoted secret literals, and real config lines; leave code and prose intact."""
     if not text:
         return text
     out = text
@@ -263,6 +283,8 @@ def redact_string(text: str) -> str:
         out = _URL_CREDS_RE.sub(rf"\1{REDACTED}@", out)
     if "authorization" in out or "Authorization" in out or "AUTHORIZATION" in out:
         out = _AUTH_SCHEME_HEADER_RE.sub(rf"\1{REDACTED}", out)
+    if "x-api-key" in out or "X-API-Key" in out or "X-Api-Key" in out or "X-API-KEY" in out:
+        out = _X_API_KEY_HEADER_RE.sub(rf"\1{REDACTED}", out)
     if "bearer" in out or "Bearer" in out or "BEARER" in out:
         out = _BEARER_RE.sub(rf"\1{REDACTED}", out)
     if "Basic" in out:
