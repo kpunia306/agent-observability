@@ -130,6 +130,18 @@ _DOTENV_SECRET_RE = re.compile(
 _YAML_LINE_SECRET_RE = re.compile(
     rf"(?im)^([ \t]*(?:-[ \t]+)?)({_SENSITIVE_FIELD_NAMES}:[ \t]+)(?![\"'])([^\r\n]+)$"
 )
+# Rule E: clipped quoted literals in truncated tool snippets (`read_file` [line anchors] / `search`).
+_CLIPPED_QUOTED_SECRET_RE = re.compile(
+    rf"(?im)(^|[ \t,;({{\[])((?<![A-Za-z0-9_-])[\"']?{_SENSITIVE_FIELD_NAMES}[\"']?[ \t]*(?::|(?<![=!<>])=(?![=]))[ \t]*)(?!\"\"|'')(?P<quote>[\"'])(?:[^\"'\\\r\n]|\\.)+$"
+)
+_SEARCH_LINE_PREFIX_RE = re.compile(r"^((?:[^\s:\r\n]+|[^:\r\n]*[/\\][^:\r\n]*):\d+:[ \t]+)(.+)$")
+_LINE_ANCHORS_PREFIX_RE = re.compile(r"^(\[line anchors\][ \t]+)(.+)$")
+_LINE_ANCHOR_SEG_RE = re.compile(r"^(L\d+:[ \t]+)(.*)$")
+
+
+def _replace_clipped_quoted_secret(match: re.Match[str]) -> str:
+    quote = match.group("quote")
+    return f"{match.group(1)}{match.group(2)}{quote}{REDACTED}{quote}"
 
 _SHELL_SPLIT_RE = re.compile(
     r"[ \t]+(?:&&|\|\||#|[A-Za-z_][A-Za-z0-9_]*=)|[ \t]+(?=python\d*|pytest|node|bash|sh|zsh|git|curl|pip|uv\b)"
@@ -244,28 +256,57 @@ def _replace_yaml_line_secret(m: re.Match[str]) -> str:
     return f"{prefix}{lhs}{REDACTED}{comment_part}"
 
 
+def _redact_plain_kv_line(core: str, *, allow_clipped_quote: bool = False) -> str:
+    out = _EXPORT_SECRET_RE.sub(_replace_export_secret, core) if "=" in core else core
+    if "=" in out:
+        out = _DOTENV_SECRET_RE.sub(_replace_dotenv_secret, out)
+    if ":" in out or "=" in out:
+        out = _QUOTED_SECRET_RE.sub(_replace_quoted_secret, out)
+    if allow_clipped_quote and (":" in out or "=" in out):
+        out = _CLIPPED_QUOTED_SECRET_RE.sub(_replace_clipped_quoted_secret, out)
+    if ":" in out:
+        out = _YAML_LINE_SECRET_RE.sub(_replace_yaml_line_secret, out)
+    return out
+
+
+def _redact_single_kv_line(line: str) -> str:
+    eol = "\r\n" if line.endswith("\r\n") else ("\n" if line.endswith("\n") else "")
+    core = line[: len(line) - len(eol)] if eol else line
+    if m_anch := _LINE_ANCHORS_PREFIX_RE.match(core):
+        head, rest = m_anch.group(1), m_anch.group(2)
+        parts = re.split(r"( \| )(?=L\d+:[ \t])", rest)
+        changed = False
+        for i in range(0, len(parts), 2):
+            if m_seg := _LINE_ANCHOR_SEG_RE.match(parts[i]):
+                seg_pfx, seg_body = m_seg.group(1), m_seg.group(2)
+                if ("=" in seg_body or ":" in seg_body) and any(
+                    k in seg_body.lower() for k in _SENSITIVE_KEY_SUBSTRINGS
+                ):
+                    new_seg_body = _redact_plain_kv_line(seg_body, allow_clipped_quote=True)
+                    if new_seg_body != seg_body:
+                        parts[i] = seg_pfx + new_seg_body
+                        changed = True
+        return (head + "".join(parts) + eol) if changed else line
+    if m_srch := _SEARCH_LINE_PREFIX_RE.match(core):
+        pfx, body = m_srch.group(1), m_srch.group(2)
+        if ("=" in body or ":" in body) and any(k in body.lower() for k in _SENSITIVE_KEY_SUBSTRINGS):
+            new_body = _redact_plain_kv_line(body, allow_clipped_quote=True)
+            if new_body != body:
+                return pfx + new_body + eol
+        return line
+    new_core = _redact_plain_kv_line(core, allow_clipped_quote=False)
+    return (new_core + eol) if new_core != core else line
+
+
 def _redact_kv_lines(text: str, low_text: str) -> str:
     if "\n" not in text:
-        out = _EXPORT_SECRET_RE.sub(_replace_export_secret, text) if "=" in text else text
-        if "=" in out:
-            out = _DOTENV_SECRET_RE.sub(_replace_dotenv_secret, out)
-        if ":" in out or "=" in out:
-            out = _QUOTED_SECRET_RE.sub(_replace_quoted_secret, out)
-        if ":" in out:
-            out = _YAML_LINE_SECRET_RE.sub(_replace_yaml_line_secret, out)
-        return out
+        return _redact_single_kv_line(text)
     lines = text.splitlines(keepends=True)
     low_lines = low_text.splitlines(keepends=True)
     changed = False
     for idx, (line, low_line) in enumerate(zip(lines, low_lines)):
         if ("=" in line or ":" in line) and any(k in low_line for k in _SENSITIVE_KEY_SUBSTRINGS):
-            new_line = _EXPORT_SECRET_RE.sub(_replace_export_secret, line) if "=" in line else line
-            if "=" in new_line:
-                new_line = _DOTENV_SECRET_RE.sub(_replace_dotenv_secret, new_line)
-            if ":" in new_line or "=" in new_line:
-                new_line = _QUOTED_SECRET_RE.sub(_replace_quoted_secret, new_line)
-            if ":" in new_line:
-                new_line = _YAML_LINE_SECRET_RE.sub(_replace_yaml_line_secret, new_line)
+            new_line = _redact_single_kv_line(line)
             if new_line != line:
                 lines[idx] = new_line
                 changed = True

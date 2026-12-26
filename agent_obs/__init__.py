@@ -1,5 +1,12 @@
 """Minimal fail-safe LLM and agent observability SDK."""
 
+from .importer import import_jsonl
+from .insights import (
+    compute_latency_stats,
+    detect_failed_steps,
+    detect_slow_steps,
+    detect_stuck_loops,
+)
 from .sdk import (
     AgentObserver,
     ObsConfig,
@@ -25,11 +32,16 @@ __all__ = [
     "RunHandle",
     "StepHandle",
     "TracedHTTPClient",
+    "compute_latency_stats",
     "configure",
     "configure_from_env",
+    "detect_failed_steps",
+    "detect_slow_steps",
+    "detect_stuck_loops",
     "flush",
     "get_config",
     "get_stats",
+    "import_jsonl",
     "score",
     "shutdown",
     "start_run",

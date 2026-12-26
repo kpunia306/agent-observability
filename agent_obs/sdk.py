@@ -308,7 +308,11 @@ class StepHandle:
             storable_meta = _sanitize_meta_for_storage(
                 self._meta, store_content=cfg.store_content, max_field_chars=cfg.max_field_chars
             )
-            call_sig = compute_call_signature(self.name, redacted_in, hmac_key)
+            call_sig = (
+                None
+                if self.step_type == "iteration"
+                else compute_call_signature(self.name, redacted_in, hmac_key)
+            )
             clean_err = _sanitize_error_for_storage(
                 err_msg,
                 exc_type=exc_type,
