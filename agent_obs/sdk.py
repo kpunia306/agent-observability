@@ -9,6 +9,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import sys
 import threading
 import time
@@ -16,12 +17,14 @@ from typing import Any, Callable
 import uuid
 
 from .sanitize import (
+    CONTENT_OMITTED,
     DEFAULT_MAX_FIELD_CHARS,
     compute_call_signature,
     load_or_create_hmac_key,
     redact_string,
     sanitize_for_storage,
     sanitize_text,
+    sanitize_url,
 )
 from .store import BackgroundWriter
 
@@ -64,6 +67,88 @@ def _encode_field(val: Any) -> str | None:
     if val is None or isinstance(val, str):
         return val
     return json.dumps(val, ensure_ascii=False, default=str)
+
+
+_HTTP_STATUS_ERR_RE = re.compile(r"^(HTTP \d{3})\b")
+_SAFE_META_NUM_KEYS = frozenset({"temperature", "max_tokens", "seed", "http_status", "parent_dropped"})
+_SAFE_ENUM_STRINGS = frozenset(
+    {"stop", "length", "tool_calls", "function_call", "content_filter", "char_div_4", "ok", "error"}
+)
+_SAFE_SCORE_LABELS = frozenset(
+    {"pass", "fail", "ok", "error", "timeout", "lost", "unverified", "api_error", "skipped"}
+)
+
+
+def _approx_json_chars(obj: Any) -> int:
+    """Fast length estimate for token char/4 fallback without copying huge strings."""
+    if obj is None:
+        return 4
+    if isinstance(obj, str):
+        return len(obj) + 2
+    if isinstance(obj, bool):
+        return 4 if obj else 5
+    if isinstance(obj, (int, float)):
+        return len(str(obj))
+    if isinstance(obj, dict):
+        return 2 + sum(len(str(k)) + 4 + _approx_json_chars(v) for k, v in obj.items())
+    if isinstance(obj, (list, tuple)):
+        return 2 + sum(2 + _approx_json_chars(x) for x in obj)
+    return len(str(obj)) + 2
+
+
+def _sanitize_error_for_storage(
+    err_msg: str | None,
+    *,
+    exc_type: Any,
+    explicit_err: str | None,
+    store_content: bool,
+    max_field_chars: int,
+) -> str | None:
+    if err_msg is None:
+        return None
+    if store_content:
+        return sanitize_text(err_msg, store_content=True, max_field_chars=max_field_chars)
+    if exc_type is not None and explicit_err is None:
+        return f"{exc_type.__name__}: {CONTENT_OMITTED}"
+    http_m = _HTTP_STATUS_ERR_RE.match(err_msg)
+    if http_m is not None:
+        return f"{http_m.group(1)}: {CONTENT_OMITTED}"
+    return CONTENT_OMITTED
+
+
+def _sanitize_meta_for_storage(
+    meta: dict[str, Any], *, store_content: bool, max_field_chars: int
+) -> Any:
+    if store_content:
+        _, storable = sanitize_for_storage(meta, store_content=True, max_field_chars=max_field_chars)
+        return storable
+    if not meta:
+        return {}
+    safe: dict[str, Any] = {}
+    has_omitted = False
+    for k, v in meta.items():
+        if k in _SAFE_META_NUM_KEYS and (v is None or isinstance(v, (int, float, bool))):
+            safe[k] = v
+        elif k in {"finish_reason", "token_estimate_method"} and (
+            v is None or (isinstance(v, str) and v in _SAFE_ENUM_STRINGS)
+        ):
+            safe[k] = v
+        else:
+            has_omitted = True
+    if has_omitted:
+        safe["_omitted"] = CONTENT_OMITTED
+    return safe
+
+
+def _sanitize_tags_for_storage(
+    tags: dict[str, Any], *, store_content: bool, max_field_chars: int
+) -> str:
+    if store_content:
+        _, safe_tags = sanitize_for_storage(tags, store_content=True, max_field_chars=max_field_chars)
+        return _encode_field(safe_tags) or "{}"
+    if not tags:
+        return "{}"
+    return json.dumps({"_omitted": CONTENT_OMITTED})
 
 
 def _parse_bool_env(name: str, default: bool) -> bool:
@@ -214,12 +299,23 @@ class StepHandle:
             redacted_in, storable_in = sanitize_for_storage(
                 self._input, store_content=cfg.store_content, max_field_chars=cfg.max_field_chars
             )
-            _, storable_out = sanitize_for_storage(
-                self._output, store_content=cfg.store_content, max_field_chars=cfg.max_field_chars
+            if cfg.store_content:
+                _, storable_out = sanitize_for_storage(
+                    self._output, store_content=True, max_field_chars=cfg.max_field_chars
+                )
+            else:
+                storable_out = CONTENT_OMITTED
+            storable_meta = _sanitize_meta_for_storage(
+                self._meta, store_content=cfg.store_content, max_field_chars=cfg.max_field_chars
             )
-            _, storable_meta = sanitize_for_storage(self._meta, store_content=True, max_field_chars=cfg.max_field_chars)
             call_sig = compute_call_signature(self.name, redacted_in, hmac_key)
-            clean_err = sanitize_text(err_msg, store_content=True, max_field_chars=cfg.max_field_chars)
+            clean_err = _sanitize_error_for_storage(
+                err_msg,
+                exc_type=exc_type,
+                explicit_err=self._error,
+                store_content=cfg.store_content,
+                max_field_chars=cfg.max_field_chars,
+            )
 
             ok = self._run._enqueue_step(
                 "step_end",
@@ -372,6 +468,11 @@ class RunHandle:
             clean_comment = sanitize_text(
                 comment, store_content=cfg.store_content, max_field_chars=cfg.max_field_chars
             )
+            safe_label = (
+                label
+                if cfg.store_content or label is None or label in _SAFE_SCORE_LABELS
+                else CONTENT_OMITTED
+            )
             self._enqueue_step(
                 "score",
                 {
@@ -380,7 +481,7 @@ class RunHandle:
                     "step_id": step_id,
                     "name": name,
                     "value": value,
-                    "label": label,
+                    "label": safe_label,
                     "comment": clean_comment,
                     "source": source,
                     "created_at": _utc_now_iso(),
@@ -389,8 +490,8 @@ class RunHandle:
         except Exception as exc:
             self._observer._record_sdk_error("score", exc)
 
-    def flush(self, timeout: float | None = None) -> bool:
-        return self._observer.flush(timeout=timeout) if self._enabled else True
+    def flush(self, timeout: float | None = None, *, max_lock_wait: float | None = None) -> bool:
+        return self._observer.flush(timeout=timeout, max_lock_wait=max_lock_wait) if self._enabled else True
 
     def __enter__(self) -> "RunHandle":
         self._ctx_token = _CURRENT_RUN.set(self)
@@ -398,18 +499,25 @@ class RunHandle:
             return self
         try:
             cfg = self._observer.config
-            _, safe_tags = sanitize_for_storage(self._tags, store_content=True, max_field_chars=cfg.max_field_chars)
-            clean_name = sanitize_text(self.name, store_content=cfg.store_content, max_field_chars=500) or ""
+            tags_json = _sanitize_tags_for_storage(
+                self._tags, store_content=cfg.store_content, max_field_chars=cfg.max_field_chars
+            )
+            clean_name = (
+                sanitize_text(self.name, store_content=cfg.store_content, max_field_chars=500)
+                if self.name
+                else ""
+            )
+            clean_base_url = sanitize_url(self.base_url, store_content=cfg.store_content)
             self._observer._enqueue(
                 "run_start",
                 {
                     "id": self.run_id,
                     "source": self.source,
                     "run_type": self.run_type,
-                    "name": clean_name,
+                    "name": clean_name or "",
                     "status": "running",
                     "model": self.model,
-                    "base_url": self.base_url,
+                    "base_url": clean_base_url,
                     "started_at": self._started_at,
                     "ended_at": None,
                     "duration_ms": None,
@@ -419,7 +527,7 @@ class RunHandle:
                     "token_source": "not_recorded",
                     "iterations": self._iterations,
                     "dropped_events": 0,
-                    "tags_json": _encode_field(safe_tags) or "{}",
+                    "tags_json": tags_json,
                     "error": None,
                     "imported_from": None,
                 },
@@ -444,8 +552,15 @@ class RunHandle:
             else:
                 status = "error" if exc_type is not None else "completed"
 
+            cfg = self._observer.config
             err_text = self._explicit_error if (self._explicit_error is not None or exc_type is None) else f"{exc_type.__name__}: {exc_val}"
-            clean_err = sanitize_text(err_text, store_content=True, max_field_chars=self._observer.config.max_field_chars)
+            clean_err = _sanitize_error_for_storage(
+                err_text,
+                exc_type=exc_type,
+                explicit_err=self._explicit_error,
+                store_content=cfg.store_content,
+                max_field_chars=cfg.max_field_chars,
+            )
 
             with self._lock:
                 p_tok = self._prompt_sum if self._has_prompt else None
@@ -479,7 +594,9 @@ class RunHandle:
                     "error": clean_err,
                 },
             )
-            self._observer.flush(timeout=self._observer.config.flush_timeout)
+            self._observer.flush(
+                timeout=cfg.flush_timeout, max_lock_wait=min(cfg.flush_timeout, 0.45)
+            )
         except Exception as exc:
             self._observer._record_sdk_error("start_run.__exit__", exc)
         return False
@@ -512,7 +629,9 @@ class TracedHTTPClient:
             return self._client.post(url, *args, **kwargs)
 
         model = payload.get("model") if isinstance(payload, dict) else None
-        req_in: dict[str, Any] = {"url": redact_string(url_str)}
+        req_in: dict[str, Any] = {
+            "url": sanitize_url(url_str, store_content=self._observer.config.store_content)
+        }
         meta: dict[str, Any] = {}
         if isinstance(payload, dict):
             if "messages" in payload:
@@ -534,8 +653,11 @@ class TracedHTTPClient:
             if isinstance(code, int):
                 st.set_meta({"http_status": code})
                 if code >= 400:
-                    err = str(getattr(resp, "text", "") or "").strip()[:500]
-                    st.set_status("error", error=f"HTTP {code}: {err}" if err else f"HTTP {code}")
+                    if self._observer.config.store_content:
+                        err = str(getattr(resp, "text", "") or "").strip()[:500]
+                        st.set_status("error", error=f"HTTP {code}: {err}" if err else f"HTTP {code}")
+                    else:
+                        st.set_status("error", error=f"HTTP {code}: {CONTENT_OMITTED}")
                     return
 
             data = resp.json() if hasattr(resp, "json") else None
@@ -555,8 +677,8 @@ class TracedHTTPClient:
                     st.set_tokens(prompt=p, completion=c, total=t, source="api")
                     return
 
-            req_len = len(json.dumps(req_payload or {}, ensure_ascii=False, default=str))
-            out_len = len(json.dumps(msg if msg is not None else data, ensure_ascii=False, default=str))
+            req_len = _approx_json_chars(req_payload or {})
+            out_len = _approx_json_chars(msg if msg is not None else data)
             est_p = max(1, req_len // 4) if req_len else None
             est_c = max(0, out_len // 4)
             st.set_tokens(
@@ -578,6 +700,7 @@ class AgentObserver:
         self._lock = threading.Lock()
         self._writer: BackgroundWriter | None = None
         self._hmac_key: bytes | None = None
+        self._last_stats: dict[str, Any] | None = None
         self._sdk_errors = 0
 
     def configure(
@@ -592,7 +715,12 @@ class AgentObserver:
         hmac_key_path: Path | str | None = None,
     ) -> ObsConfig:
         with self._lock:
-            old_writer, self._writer, self._hmac_key = self._writer, None, None
+            old_writer, self._writer, self._hmac_key, self._last_stats = (
+                self._writer,
+                None,
+                None,
+                None,
+            )
             if db_path is not None:
                 self.config.db_path = Path(db_path)
             if enabled is not None:
@@ -697,20 +825,25 @@ class AgentObserver:
             return client
         return TracedHTTPClient(client, self)
 
-    def flush(self, timeout: float | None = None) -> bool:
+    def flush(self, timeout: float | None = None, *, max_lock_wait: float | None = None) -> bool:
         with self._lock:
             writer = self._writer
         if writer is None:
             return True
-        return writer.flush(timeout=self.config.flush_timeout if timeout is None else timeout)
+        return writer.flush(
+            timeout=self.config.flush_timeout if timeout is None else timeout,
+            max_lock_wait=max_lock_wait,
+        )
 
     def get_stats(self) -> dict[str, Any]:
         with self._lock:
-            writer, sdk_errors = self._writer, self._sdk_errors
-        base = (
-            writer.get_stats()
-            if writer is not None
-            else {
+            writer, sdk_errors, last_stats = self._writer, self._sdk_errors, self._last_stats
+        if writer is not None:
+            base = writer.get_stats()
+        elif last_stats is not None:
+            base = dict(last_stats)
+        else:
+            base = {
                 "written_events": 0,
                 "dropped_queue_full": 0,
                 "dropped_db_errors": 0,
@@ -718,8 +851,8 @@ class AgentObserver:
                 "sdk_errors": 0,
                 "disabled": not self.config.enabled,
                 "stopped": False,
+                "locked": False,
             }
-        )
         base["sdk_errors"] = base.get("sdk_errors", 0) + sdk_errors
         return base
 
@@ -728,6 +861,10 @@ class AgentObserver:
             writer, self._writer = self._writer, None
         if writer is not None:
             writer.close(timeout=self.config.flush_timeout if timeout is None else timeout)
+            snap = writer.get_stats()
+            with self._lock:
+                if self._writer is None:
+                    self._last_stats = snap
 
 
 _DEFAULT = AgentObserver()

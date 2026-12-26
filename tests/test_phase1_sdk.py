@@ -191,7 +191,7 @@ class TestPhase1StoreAndSDK(unittest.TestCase):
         try:
             init_schema(conn)
             self.assertEqual(str(conn.execute("PRAGMA journal_mode").fetchone()[0]).lower(), "wal")
-            self.assertEqual(conn.execute("PRAGMA busy_timeout").fetchone()[0], 300)
+            self.assertEqual(conn.execute("PRAGMA busy_timeout").fetchone()[0], 100)
             self.assertEqual(conn.execute("PRAGMA foreign_keys").fetchone()[0], 1)
 
             conn.execute("INSERT INTO runs (id, source, run_type, name, status) VALUES ('r1', 'cli', 'agent', 't', 'completed')")

@@ -2,7 +2,7 @@
 
 A $0, localhost-only tracing SDK, SQLite store, JSONL importer, and local web dashboard for Python LLM apps (`httpx`-based OpenAI-compatible clients), built to observe **Project 1** (`cli-coding-agent`) and **Project 2** (`invented-lang-bench`).
 
-Target runtime codebase across all phases: **soft target of ~800 lines** of simple, readable Python + plain HTML/JS (excluding vendored `chart.umd.min.js`, tests, and docs). Never compress or obfuscate code just to force a lower line count. **No Phase 2–8 implementation code is written yet; Phase 1 covers storage + SDK core.**
+Target runtime codebase across all phases: **soft target of ~800 lines** of simple, readable Python + plain HTML/JS (excluding vendored `chart.umd.min.js`, tests, and docs). Never compress or obfuscate code just to force a lower line count. **Current Phase 2 runtime subtotal: `2,130` lines across `agent_obs/*.py`** (not refactored for line count yet).
 
 ---
 
@@ -43,7 +43,7 @@ Target runtime codebase across all phases: **soft target of ~800 lines** of simp
 
 | Component | Decision | Verified Version / Details | Why & Trade-offs |
 |---|---|---|---|
-| **Storage** | Python stdlib `sqlite3` (`WAL` mode, `busy_timeout = 300`, `FOREIGN KEYS = ON`) | Verified `SQLite 3.51.0` in `Python 3.13.9` | Zero external DB server. Single local writer thread avoids lock contention; unsuitable for multi-host writes. |
+| **Storage** | Python stdlib `sqlite3` (`WAL` mode, `busy_timeout = 100`, `FOREIGN KEYS = ON`) | Verified `SQLite 3.51.0` in `Python 3.13.9` | Zero external DB server. Single local writer thread avoids lock contention and fails fast (`100 ms`) so locked `run.__exit__` finishes in `<= 0.5 s`. |
 | **SDK** | Pure stdlib `agent_obs` package wrapping `httpx.Client` (`.post`) + `ContextVar` | Zero packages added to Project 1/2 `.venv` | Avoids global monkey-patching and `openai` SDK assumptions. Intercepts JSON `/chat/completions`; SSE `stream=True` is not supported in v1. |
 | **Web Server** | Stdlib `http.server.ThreadingHTTPServer` bound strictly to `127.0.0.1` | Verified `has_ThreadingHTTPServer: True` in `Python 3.13.9` | Avoids installing **Flask `3.1.3`** or **FastAPI `0.168.5`** (both verified on PyPI) to keep dependencies at zero and stay under ~800 lines. Validates `Host` header against `{"127.0.0.1", "localhost", "[::1]"}` (HTTP `403` otherwise) to block DNS rebinding. Localhost only. |
 | **Dashboard UI & Charts** | Plain HTML + JS using `textContent` only + local **Chart.js `4.6.3`** (`chart.umd.min.js`) | Verified jsDelivr UMD URL for `4.6.3` & `new Chart(ctx, {type, data, options})` API | Vendored locally under `agent_obs/static/chart.umd.min.js` (no external CDN calls, works offline, excludes external asset bytes from the ~800-line target). All model/tool/error text is rendered strictly via DOM `.textContent` — **never `innerHTML`** — preventing stored XSS from prompts or `read_file` payloads. *(Raw Chart.js bundle not browser-tested yet in Phase 0.)* |
@@ -92,7 +92,7 @@ Target runtime codebase across all phases: **soft target of ~800 lines** of simp
 | `iteration` | `INTEGER` | Agent loop index (`1..max_iterations`, matches Project 1 `tool_calls[].step`, nullable) |
 | `step_type` | `TEXT NOT NULL` | `"llm"` \| `"tool"` \| `"eval"` \| `"iteration"` \| `"compaction"` \| `"other"` |
 | `name` | `TEXT NOT NULL` | `"chat.completions"`, `"edit_file"`, `"run_command"`, `"evaluate_solution"`, etc. |
-| `status` | `TEXT NOT NULL` | `"running"` \| `"ok"` \| `"error"` \| `"denied"` \| `"timeout"` \| `"cache_hit"` \| `"recorded"` |
+| `status` | `TEXT NOT NULL` | `"running"` \| `"ok"` \| `"error"` \| `"denied"` \| `"timeout"` \| `"cache_hit"` \| `"lost"` \| `"recorded"` |
 | `started_at` | `TEXT` | **Nullable** (`NULL` on imported Project 1 tool logs) |
 | `ended_at` | `TEXT` | **Nullable** |
 | `duration_ms` | `REAL` | **Nullable** (`NULL` → timeline displays `"not recorded"` badge, excluded from latency charts) |
@@ -162,14 +162,14 @@ agent_obs SDK Hooks                          agent_obs.importer
    - AWS Access Key IDs: `\b(?:AKIA|ASIA|AROA|AIDA)[0-9A-Z]{16}\b`
    - Hugging Face tokens: `\bhf_[A-Za-z0-9]{20,}\b`
    - Private key PEM blocks: `-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----` → `[REDACTED_PRIVATE_KEY]`
-   - Bearer / Authorization credentials: `(?i)(Bearer\s+)[A-Za-z0-9._\-+/=]{8,}`
-   - URL credentials: `([a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s:@]+:[^/\s@]+@` → `\1[REDACTED]@`
-3. **Named secret fields, quoted configs, `*_PASSWORD=`, and unquoted YAML WITHOUT mangling code like `token: str`:**
-   - Match JSON/dict quoted string values for sensitive keys and `.env` / shell assignment lines (`*_PASSWORD=...`, `*_SECRET=...`, `*_TOKEN=...`, `*_API_KEY=...`, `client_secret=...`, `aws_secret_access_key=...`), preserving keys and replacing values with `[REDACTED]`.
-   - Match unquoted YAML/config mappings (`key: value`, including indented keys and list items like `- client_secret: val`), replacing the RHS value with `[REDACTED]`.
-   - Protect Python type annotations & source code (`token: str`, `secret: bytes`, `password: str | None = None`, `Optional[str]`): unquoted RHS values after `:` that match Python type syntax (`str`, `int`, `bool`, `float`, `bytes`, `object`, `Any`, `None`, `Optional[...]`, `Union[...]`, etc.) or `= None` / `""` are **never** mangled.
-4. **Cap each message separately (head + tail):**
-   - For chat `messages` / `prompt_messages` arrays, sanitize and truncate **each message's `content`** (and embedded `tool_calls[].function.arguments`) independently to `max_field_chars` using a head+tail slice (`<head>\n[TRUNCATED N chars]\n<tail>`). One giant initial spec or file read never pushes later assistant messages or tool calls off the end.
+   - Bearer & Basic credentials: `(?i)\b(Bearer[ \t]+)[A-Za-z0-9._\-+/=]{8,}`, `(?i)(\bauthorization[\"']?[ \t]*[:=][ \t]*[\"']?(?:Basic|Bearer|Token)[ \t]+)[^\s\"',;\]}]+`, and standalone base64-shaped `Basic <token>` headers (`Basic dXNlcjpwYXNz` -> `Basic [REDACTED]`), while leaving plain prose like `"Basic usage guide"` untouched.
+   - URL credentials: `([a-zA-Z][a-zA-Z0-9+.-]*://)[^\s/:@]+:[^\s/@]+@` → `\1[REDACTED]@`
+3. **Named secret fields, quoted configs, `*_PASSWORD=` (including passwords with spaces), and unquoted YAML WITHOUT mangling code like `token: str`:**
+   - Match JSON/dict quoted values, `.env` / shell assignment lines (`*_PASSWORD=...`, `*_SECRET=...`, `*_TOKEN=...`, `*_API_KEY=...`), and unquoted YAML mappings (`key: value`), **including quoted and unquoted passwords containing spaces** (`DB_PASSWORD=my spaced password`, `password: correct horse battery`). Shell command tails (`export DB_PASSWORD=val python3 app.py`, `&& ...`, `# ...`) stay intact.
+   - Protect Python type annotations & source code (`token: str`, `token = tokens`, `use(token=tokens)`, `password: str | None = None`).
+   - Strict `store_content = False`: when off, no prompt, completion, error message (`runs.error`, `steps.error`), HTTP `>= 400` response text, URL path/query, `runs.name`, `runs.tags_json`, free-text `meta_json`, or `scores.comment`/unrecognized `scores.label` reaches any SQLite column; exception classes and numeric HTTP status codes remain as `RuntimeError: [CONTENT_OMITTED]` / `HTTP 500: [CONTENT_OMITTED]`.
+4. **Single-pass redact + per-message head/tail cap:**
+   - `_redact_and_cap` walks dicts/lists/JSON-strings in one pass (sharing unchanged subtrees) and caps each leaf/message separately to `max_field_chars` (`<head>\n[TRUNCATED N chars]\n<tail>`).
 
 ### HMAC `call_signature` Key Management
 - On initialization, `agent_obs` reads (or creates with `0o600` file permissions) a 32-byte random key stored in `<db_dir>/.agent_obs_hmac.key` (gitignored, never stored inside SQLite). If the filesystem is read-only/unwritable, it falls back cleanly in memory to an ephemeral `secrets.token_bytes(32)` per process so it still never crashes.
@@ -194,14 +194,16 @@ with agent_obs.start_run(source="cli-coding-agent", run_type="agent", name=task[
 
 ---
 
-## 6. Failure Modes, `busy_timeout` vs `flush`, Drop Counting & Stale Runs
+## 6. Failure Modes, `busy_timeout` vs `flush`, Drop Counting & Lost / Stale Runs
 
-1. **`busy_timeout = 300 ms` aligned with `flush(timeout=2.0s)`:**
-   - Setting `PRAGMA busy_timeout = 300` caps any single SQLite lock wait in C at `300 ms` (well inside `flush(timeout=2.0s)`). On lock timeout, `BackgroundWriter` moves `run_start`/`run_end` to `_pending_critical` (never dropped, never disables tracing) and counts any lost steps in `runs.dropped_events`.
-2. **Never dropping `run_start` / `run_end` & per-event batch isolation:**
-   - Control events (`run_start`, `run_end`) enter an unbounded `SimpleQueue` separate from the bounded `step`/`score` queue (`maxsize = 1000`), and stay retained in `_pending_critical` if SQLite is locked so `run_start` and `run_end` are **never dropped** cleanly across queue bursts or transient locks. `StepHandle` also emits `step_start` on `__enter__` and `step_end` on `__exit__` (using strict `INSERT`/`UPDATE`, not `INSERT OR REPLACE`) so parent steps always exist in SQLite before child steps.
-   - If a batch fails inside SQLite (e.g., one malformed/corrupt event or constraint violation), the worker rolls back the batch and replays each event individually in its own transaction—skipping and counting **only** the bad event (`dropped_bad_events`) so the remaining healthy events in that batch still save.
-   - For genuine DB lock (`SQLITE_BUSY` after retry) or disk full (`ENOSPC` / `database or disk is full`), `BackgroundWriter` drops the batch (or on disk-full drains pending step events and enters disabled safe-noop mode with a throttled warning) so the app itself never stalls or crashes.
+1. **`busy_timeout = 100 ms` + `<= 0.5 s` locked run-exit cap vs `flush(timeout=2.0s)`:**
+   - Setting `PRAGMA busy_timeout = 100` caps each SQLite lock wait at `100 ms`. On lock timeout, `BackgroundWriter` retains `run_start`/`run_end` in `_pending_critical` (never dropped, never disables tracing) and counts dropped step/score events per run.
+   - Inside `RunHandle.__exit__`, `flush(..., max_lock_wait=min(flush_timeout, 0.45))` returns promptly (`<= 0.5 s`) when SQLite is locked instead of blocking the app for `2.0 s`, while still keeping `run_start`/`run_end` in `_pending_critical` so they commit automatically once unlocked (or on explicit `obs.flush(timeout=2.0)`).
+2. **Never dropping `run_start` / `run_end`, marking lost steps, & batch isolation:**
+   - Control events (`run_start`, `run_end`) use an unbounded `SimpleQueue`, while step/score events use bounded `queue.Queue(maxsize=1000)`. `StepHandle` emits `step_start` on `__enter__` and `step_end` on `__exit__`.
+   - When `run_end` commits, SQLite executes `UPDATE steps SET status = 'lost' WHERE run_id = ? AND status = 'running'` so any step whose `step_end` was dropped (queue full, DB lock, or batch isolation failure) shows as **`"lost"`** instead of staying stuck at `"running"`.
+   - If a batch fails inside SQLite (e.g., one malformed/corrupt event or constraint violation), the worker rolls back the batch and replays each event individually in its own transaction—skipping and counting **only** the bad event (`dropped_bad_events`).
+   - For fatal storage errors (unwritable path / read-only file / corrupt DB / `database or disk is full`), `BackgroundWriter` drops pending events cleanly, enters safe no-op mode (`disabled = True`) without deadlocks, and never crashes the host app.
 3. **Write queue fills up (`queue.Full` at `maxsize = 1000`):**
    - Producers use `queue.put_nowait()` on the step/score queue — never blocking `put()`. Excess incoming step/score events are dropped, `dropped_queue_full` is incremented in an atomic thread-safe stats counter (`agent_obs.get_stats()`), a single throttled warning is written to `stderr`, and the run tracks its non-zero `dropped_events` count. Since `run_end` goes through the control queue, it still lands on disk carrying `runs.dropped_events = N` and triggers a warning badge on the run in the dashboard.
 4. **App killed mid-run & stale `"running"` runs:**
@@ -211,31 +213,30 @@ with agent_obs.start_run(source="cli-coding-agent", run_type="agent", name=task[
 
 ---
 
-## 7. Measuring Overhead & Proving On/Off Equivalence
+## 7. Measured Overhead & Proving On/Off Equivalence
 
-1. **Overhead measurement with realistic large payloads (30 KB and 256 KB):**
-   - Mock benchmark using `httpx.MockTransport` over 200 sequential model+tool calls using **30 KB** (typical Project 1/2 context + spec) and **256 KB** (multi-turn context + large `read_file` outputs) payloads, comparing:
-     - (A) `enabled = False` (no-op baseline)
-     - (B) `enabled = True` (`store_content = True`, writing to local SQLite)
-     - (C) `enabled = True` with `store_content = False` and with broken/unwritable DB (`chmod 0444` / directory-as-db-path)
-   - Report per-step `p50` and `p95` overhead (measuring redaction + per-message head/tail truncation + HMAC + enqueue time) and exit `flush()` latency.
+1. **Measured overhead with realistic code+spec payloads (`bench_overhead.py` via `httpx.MockTransport`):**
+   - Payload builds a worst-case repeating Python snippet containing `token: str` (`~1,400` keyword-matched lines at 256 KB). Removing `< 1 ms` claim from Phase 0: actual synchronous redaction + HMAC cost scales with payload size and density of keyword lines (`:` / `=` + `token`):
+   - **~30.6 KB** (`n=150` steps): OFF `p50=0.138 ms / p95=0.148 ms`; ON (`store_content=True`) overhead **`p50=+2.058 ms / p95=+2.202 ms`**, `exit=1.210 ms`; ON (`store_content=False`) overhead **`p50=+1.938 ms / p95=+1.993 ms`**, `exit=0.319 ms`; broken DB overhead `+0.021 ms / +0.026 ms`.
+   - **~260.5 KB** (`n=80` steps): OFF `p50=0.812 ms / p95=0.856 ms`; ON (`store_content=True`) overhead **`p50=+15.977 ms / p95=+16.487 ms`**, `exit=0.210 ms`; ON (`store_content=False`) overhead **`p50=+15.910 ms / p95=+16.759 ms`**, `exit=0.132 ms`; broken DB overhead `-0.005 ms / -0.012 ms`.
+   - Note: `store_content=False` still redacts input + computes keyed HMAC over full redacted args (`call_signature`), which accounts for nearly all of its CPU time on 256 KB payloads; against real multi-second Ollama calls (`~2,000–17,000 ms`), `< 17 ms` is under `1%`.
 2. **Tracing ON vs OFF equivalence proof:**
-   - Fake HTTP server test matrix covering (1) valid completion JSON, (2) HTTP `400`/`500` error, (3) `httpx.TimeoutException`, and (4) malformed JSON / missing `usage`. Assert identical HTTP request payloads sent, identical return objects/dicts, identical `stdout` + exit codes, and identical raised exceptions across tracing OFF, ON, and broken-DB.
-   - Run Project 1 and Project 2 unit test suites with `OBS_ENABLED=0` and `OBS_ENABLED=1` after Phases 3–4 to confirm zero behavioral change.
+   - Verified in `tests/test_phase2_safety.py` via `httpx.MockTransport` across (1) 200 JSON with `usage`, (2) 200 JSON without `usage`, (3) HTTP `500` error, (4) `httpx.ReadTimeout`, and (5) malformed JSON (`JSONDecodeError`): identical wire request payloads, return tuples, and exceptions across OFF, ON (`store_content=True`), ON (`store_content=False`), and broken-DB (`unable to open`). *(Live socket proxy test not run inside sandbox.)*
 
 ---
 
-## 8. Minimal Version Scope, Soft Line Target & Cuts (~800 Runtime Lines Soft Target)
+## 8. Scope, Current Line Counts & Cuts (~800 Soft Target Not Enforced in Phase 2)
 
-| File | Scope | Est. Lines |
-|---|---|---|
-| `agent_obs/sanitize.py` | Recursive dict/JSON-in-string redaction, unquoted YAML/env secret patterns (code-safe), per-message head+tail capping, `store_content=False`, HMAC `call_signature` | ~140 |
-| `agent_obs/store.py` | SQLite WAL schema (`busy_timeout=300`, `NULL` defaults), dual control+step queues, lock retention + batch-failure event isolation, fail-safe counters | ~480 |
-| `agent_obs/sdk.py` | `configure`, `start_run`, `step`, `wrap_client`, `score`, `flush`, `get_stats` | ~150 |
-| `agent_obs/importer.py` | Project 1 & 2 JSONL importer (dedup vs live runs, `NULL` unrecorded metrics, `"completed"` != pass, shared sanitizer) | ~110 |
-| `agent_obs/insights.py` | Dynamic `prices.json` cost calc + stuck-loop / slow-step / max-iter / tool-error detectors | ~100 |
-| `agent_obs/server.py` | Localhost `127.0.0.1` `ThreadingHTTPServer`, `Host` validation, JSON endpoints, static routes | ~80 |
-| `agent_obs/static/dashboard.html` | Runs table, filters, timeline bars (`"not recorded"` for `NULL`), `textContent`-only viewer, 4 Chart.js `4.6.3` charts | ~130 |
-| **Runtime Soft Target** | *(Excludes vendored `static/chart.umd.min.js`, Project 1/2 diffs, unit tests, README; clarity beats squeezing)* | **~800–880 (soft)** |
+| File | Scope | Phase 2 Real Lines (`wc -l`) | Future Est. (Phases 3–4) |
+|---|---|---|---|
+| `agent_obs/__init__.py` | Public SDK exports | **39** | ~40 |
+| `agent_obs/sanitize.py` | Single-pass redaction (`Basic` auth, spaced passwords, dict/JSON strings), head+tail capping, `sanitize_url`, HMAC `call_signature` | **502** | — |
+| `agent_obs/store.py` | SQLite WAL schema (`busy_timeout=100`, `NULL` defaults), dual control+step queues, `'lost'` step transition, `<=0.5s` lock flush exit, fail-safe isolation | **669** | — |
+| `agent_obs/sdk.py` | `ObsConfig`, `StepHandle`, `RunHandle`, `TracedHTTPClient`, `AgentObserver`, `score`, `trace_step` | **920** | — |
+| `agent_obs/importer.py` | *(Phase 4)* Project 1 & 2 JSONL importer | — | ~110 |
+| `agent_obs/insights.py` | *(Phase 3)* Dynamic `prices.json` cost calc + detectors | — | ~100 |
+| `agent_obs/server.py` | *(Phase 3)* Localhost `127.0.0.1` `ThreadingHTTPServer` | — | ~80 |
+| `agent_obs/static/dashboard.html` | *(Phase 3)* Web UI + Chart.js `4.6.3` | — | ~130 |
+| **Runtime Subtotal (`agent_obs/*.py`)** | *(Excludes tests `963`, `bench_overhead.py` `130`, `DESIGN.md`)* | **2,130** | *(above ~800 soft target; not refactored)* |
 
 **Explicitly cut to keep scope near ~800 lines:** No ORM, no Flask/FastAPI, no Node/React build step, no SSE streaming response parser, no WebSocket push updates, no multi-user auth/ACL, no CSV export, and no side-by-side prompt diffing or alerting in v1 (documented in Phase 8 "Next Steps").

@@ -89,15 +89,15 @@ _PRIORITY_RANK = {
 
 
 def connect_sqlite(db_path: Path | str, *, read_only: bool = False) -> sqlite3.Connection:
-    """Open a SQLite connection configured with WAL mode, 500ms busy timeout, and FKs."""
+    """Open a SQLite connection configured with WAL mode, 100ms busy timeout, and FKs."""
     p = Path(db_path)
     if read_only:
-        conn = sqlite3.connect(f"file:{p}?mode=ro", uri=True, timeout=0.5)
+        conn = sqlite3.connect(f"file:{p}?mode=ro", uri=True, timeout=0.1)
     else:
         p.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(str(p), timeout=0.5)
+        conn = sqlite3.connect(str(p), timeout=0.1)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA busy_timeout = 300")
+    conn.execute("PRAGMA busy_timeout = 100")
     conn.execute("PRAGMA foreign_keys = ON")
     if not read_only:
         conn.execute("PRAGMA journal_mode = WAL")
@@ -168,6 +168,11 @@ def apply_event(conn: sqlite3.Connection, ev: dict[str, Any], *, lost_steps: int
                 p.get("error"),
                 p["id"],
             ),
+        )
+        # Any step of this run still 'running' (step_end lost or never arrived) becomes 'lost'.
+        conn.execute(
+            "UPDATE steps SET status = 'lost' WHERE run_id = ? AND status = 'running'",
+            (p["id"],),
         )
     elif kind == "step_start":
         conn.execute(
@@ -300,7 +305,7 @@ def _is_fatal_storage_error(exc: BaseException) -> bool:
     if isinstance(exc, OSError):
         return True
     msg = str(exc).lower()
-    return isinstance(exc, sqlite3.OperationalError) and (
+    return isinstance(exc, sqlite3.DatabaseError) and (
         "disk is full" in msg
         or "no space" in msg
         or "readonly" in msg
@@ -326,7 +331,7 @@ class BackgroundWriter:
         self._control_queue: queue.SimpleQueue[dict[str, Any]] = queue.SimpleQueue()
         self._step_queue: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=max(1, queue_size))
         self._pending_critical: list[dict[str, Any]] = []
-        self._pending_flushes: list[threading.Event] = []
+        self._pending_flushes: list[dict[str, Any]] = []
         self._wake = threading.Event()
         self._order_gen = itertools.count(1)
         self._lock = threading.Lock()
@@ -340,6 +345,7 @@ class BackgroundWriter:
         self._lost_steps_by_run: dict[str, set[str]] = {}
         self._disabled = False
         self._stopped = False
+        self._is_locked = False
         self._warned_messages: set[str] = set()
         self._pause_gate = threading.Event()
         self._pause_gate.set()
@@ -376,20 +382,33 @@ class BackgroundWriter:
             self._disabled = True
         self._warn_once(f"writer disabled ({reason})", exc)
 
+    def is_locked(self) -> bool:
+        with self._lock:
+            return self._is_locked
+
+    def _set_locked(self, val: bool) -> None:
+        with self._lock:
+            self._is_locked = val
+
     def get_stats(self) -> dict[str, Any]:
         with self._lock:
             snap: dict[str, Any] = dict(self._stats)
             snap["disabled"] = self._disabled
             snap["stopped"] = self._stopped
+            snap["locked"] = self._is_locked
         return snap
 
     def enqueue(self, kind: str, payload: dict[str, Any]) -> bool:
         """Queue one trace event. run_start and run_end bypass step-queue drops."""
         with self._lock:
-            if self._stopped or self._disabled:
-                if kind in _STEP_KINDS:
-                    self._record_lost_step(payload)
-                return False
+            disabled = self._disabled
+            inactive = self._stopped or disabled
+        if inactive:
+            if disabled:
+                self._inc("dropped_db_errors", 1)
+            if kind in _STEP_KINDS:
+                self._record_lost_step(payload)
+            return False
         ev = {"kind": kind, "payload": payload, "order_id": next(self._order_gen)}
         if kind in _CRITICAL_KINDS:
             self._control_queue.put_nowait(ev)
@@ -406,8 +425,8 @@ class BackgroundWriter:
             self._warn_once("step queue full; dropping step/score event(s)")
             return False
 
-    def flush(self, timeout: float = 2.0) -> bool:
-        """Wait up to timeout seconds for queued events (and lock-held critical events) to commit."""
+    def flush(self, timeout: float = 2.0, *, max_lock_wait: float | None = None) -> bool:
+        """Wait for queued events; if max_lock_wait is set, return promptly when SQLite is locked."""
         with self._lock:
             if self._stopped:
                 return True
@@ -415,11 +434,31 @@ class BackgroundWriter:
         if disabled:
             return False
         done = threading.Event()
+        result: dict[str, bool] = {"committed": True}
         self._control_queue.put_nowait(
-            {"kind": "__flush__", "done": done, "order_id": next(self._order_gen)}
+            {
+                "kind": "__flush__",
+                "flush": {"done": done, "result": result, "release_on_lock": max_lock_wait is not None},
+                "order_id": next(self._order_gen),
+            }
         )
         self._wake.set()
-        return done.wait(timeout=max(0.0, timeout))
+        if max_lock_wait is None:
+            return bool(done.wait(timeout=max(0.0, timeout)) and result["committed"])
+
+        now = time.monotonic()
+        deadline = now + max(0.0, timeout)
+        lock_deadline = now + max(0.0, max_lock_wait)
+        while True:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                return False
+            if self.is_locked():
+                rem = min(rem, max(0.0, lock_deadline - time.monotonic()))
+                if rem <= 0:
+                    return False
+            if done.wait(timeout=min(rem, 0.05)):
+                return result["committed"]
 
     def close(self, timeout: float = 2.0) -> None:
         """Flush pending events and shut down the background worker thread."""
@@ -458,19 +497,35 @@ class BackgroundWriter:
                     if conn is not None:
                         self._write_batch(conn, all_events)
                     elif locked:
+                        self._set_locked(True)
                         self._hold_on_lock(all_events)
                     else:
                         self._drop_events(all_events, "dropped_db_errors")
+                elif self.is_locked():
+                    self._set_locked(False)
 
                 if not self._pending_critical or self._disabled or stop_seen:
-                    for evt in self._pending_flushes:
-                        evt.set()
+                    committed = not self._pending_critical and not self._disabled
+                    for item in self._pending_flushes:
+                        item["result"]["committed"] = committed
+                        item["done"].set()
                     self._pending_flushes.clear()
+                elif self.is_locked():
+                    kept: list[dict[str, Any]] = []
+                    for item in self._pending_flushes:
+                        if item["release_on_lock"]:
+                            item["result"]["committed"] = False
+                            item["done"].set()
+                        else:
+                            kept.append(item)
+                    self._pending_flushes = kept
                 if stop_seen:
                     break
         finally:
-            for evt in self._pending_flushes:
-                evt.set()
+            committed = not self._pending_critical and not self._disabled
+            for item in self._pending_flushes:
+                item["result"]["committed"] = committed
+                item["done"].set()
             if conn is not None:
                 try:
                     conn.close()
@@ -481,9 +536,11 @@ class BackgroundWriter:
         try:
             conn = connect_sqlite(self.db_path)
             init_schema(conn)
+            self._set_locked(False)
             return conn, False
         except Exception as exc:
             if _is_lock_error(exc):
+                self._set_locked(True)
                 self._warn_once("database locked while opening; will retry", exc)
                 return None, True
             self._disable("cannot open/init sqlite db", exc)
@@ -491,6 +548,7 @@ class BackgroundWriter:
 
     def _hold_on_lock(self, events: list[dict[str, Any]]) -> None:
         """Retain run_start/run_end across DB locks while counting dropped steps."""
+        self._set_locked(True)
         for ev in events:
             if ev.get("kind") in _CRITICAL_KINDS:
                 self._pending_critical.append(ev)
@@ -507,9 +565,9 @@ class BackgroundWriter:
             if ev.get("kind") in _STEP_KINDS and isinstance(ev.get("payload"), dict):
                 self._record_lost_step(ev["payload"])
 
-    def _drain_events(self) -> tuple[list[dict[str, Any]], list[threading.Event], bool]:
+    def _drain_events(self) -> tuple[list[dict[str, Any]], list[dict[str, Any]], bool]:
         events: list[dict[str, Any]] = []
-        flushes: list[threading.Event] = []
+        flushes: list[dict[str, Any]] = []
         stop_seen = False
 
         def _drain_control() -> None:
@@ -521,7 +579,7 @@ class BackgroundWriter:
                     break
                 kind = ev["kind"]
                 if kind == "__flush__":
-                    flushes.append(ev["done"])
+                    flushes.append(ev["flush"])
                 elif kind == "__stop__":
                     stop_seen = True
                 else:
@@ -560,14 +618,16 @@ class BackgroundWriter:
         if not events:
             return
         with self._lock:
-            if self._disabled:
-                self._drop_events(events, "dropped_db_errors")
-                return
+            disabled = self._disabled
+        if disabled:
+            self._drop_events(events, "dropped_db_errors")
+            return
 
         try:
             with conn:
                 for ev in events:
                     self._apply_with_counts(conn, ev)
+            self._set_locked(False)
             self._inc("written_events", len(events))
             return
         except Exception as exc:
@@ -584,6 +644,7 @@ class BackgroundWriter:
                 return
 
         # Isolate individual events so one corrupt/bad-FK event never drops healthy siblings.
+        self._set_locked(False)
         for idx, ev in enumerate(events):
             try:
                 with conn:
