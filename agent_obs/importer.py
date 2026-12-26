@@ -617,7 +617,8 @@ def import_jsonl(
                         errors.append(f"{srcp.name}:{lineno}: {exc}")
                     continue
 
-                if imp_id in existing_ids:
+                obs_id = row.get("obs_run_id")
+                if imp_id in existing_ids or (isinstance(obs_id, str) and obs_id and obs_id in existing_ids):
                     skipped += 1
                     continue
                 if kind == "project1" and _matches_live_p1(row, existing_ids, live_p1_runs):

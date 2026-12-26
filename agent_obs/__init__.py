@@ -3,6 +3,7 @@
 from .importer import import_jsonl
 from .insights import (
     compute_latency_stats,
+    compute_model_stats,
     detect_failed_steps,
     detect_slow_steps,
     detect_stuck_loops,
@@ -33,6 +34,7 @@ __all__ = [
     "StepHandle",
     "TracedHTTPClient",
     "compute_latency_stats",
+    "compute_model_stats",
     "configure",
     "configure_from_env",
     "detect_failed_steps",

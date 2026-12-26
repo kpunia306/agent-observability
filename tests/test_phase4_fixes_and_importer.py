@@ -14,6 +14,7 @@ import unittest
 import agent_obs
 from agent_obs import (
     compute_latency_stats,
+    compute_model_stats,
     detect_stuck_loops,
     import_jsonl,
 )
@@ -474,6 +475,121 @@ class TestPhase4Importer(unittest.TestCase):
             self.assertNotEqual(sigs[0][2], sigs[2][2])
         finally:
             conn.close()
+
+    def test_imported_nonzero_run_command_marked_error(self) -> None:
+        log_path = self.tmp / "run_cmd_codes.jsonl"
+        row = self._p1_row(
+            tool_calls=[
+                {"step": 1, "name": "run_command", "arguments": '{"command":"true"}', "from_text": False, "result": "[exit_code: 0]\n--- stdout ---\nok"},
+                {"step": 2, "name": "run_command", "arguments": '{"command":"false"}', "from_text": False, "result": "[exit_code: 1]\n--- stderr ---\nfail"},
+                {"step": 3, "name": "run_command", "arguments": '{"command":"nope"}', "from_text": False, "result": "[exit_code: 127]\nnot found"},
+                {"step": 4, "name": "run_command", "arguments": '{"command":"kill"}', "from_text": False, "result": "[exit_code: -9]"},
+                {"step": 5, "name": "run_command", "arguments": '{"command":"sleep"}', "from_text": False, "result": "Error: command timed out after 30s."},
+            ]
+        )
+        log_path.write_text(json.dumps(row) + "\n", encoding="utf-8")
+        res = import_jsonl(self.db_path, log_path)
+        self.assertEqual(res["imported"], 1)
+        self.assertEqual(res["failed"], 0)
+
+        conn = sqlite3.connect(self.db_path)
+        conn.row_factory = sqlite3.Row
+        try:
+            rows = conn.execute("SELECT seq, status, error, meta_json FROM steps ORDER BY seq").fetchall()
+            self.assertEqual([(r["status"], r["error"]) for r in rows[:4]], [
+                ("ok", None),
+                ("error", "exit_code 1"),
+                ("error", "exit_code 127"),
+                ("error", "exit_code -9"),
+            ])
+            self.assertEqual(json.loads(rows[1]["meta_json"])["exit_code"], 1)
+            self.assertEqual(rows[4]["status"], "error")
+        finally:
+            conn.close()
+
+    def test_dummy_runs_and_copied_logs_excluded_from_model_and_latency_stats(self) -> None:
+        orig_log = self.tmp / "eval_after_nudge.jsonl"
+        copy_log = self.tmp / "eval_runs.jsonl"
+        p2_real = self.tmp / "p2_real.jsonl"
+        p2_dummy = self.tmp / "dummy.jsonl"
+
+        p1_rows = [
+            json.dumps(self._p1_row(timestamp="2026-12-23T10:00:00+00:00")),
+            json.dumps(self._p1_row(timestamp="2026-12-23T10:02:00+00:00", workspace="/tmp/ws2")),
+        ]
+        orig_log.write_text("\n".join(p1_rows) + "\n", encoding="utf-8")
+        copy_log.write_text("\n".join(p1_rows) + "\n", encoding="utf-8")
+
+        p2_real.write_text(
+            "\n".join(
+                [
+                    json.dumps(self._p2_row(seed=0, passed=True, error_type="passed", condition="easy_spec", llm_elapsed_sec=2.0, eval_elapsed_sec=0.1)),
+                    json.dumps(self._p2_row(seed=1, passed=False, error_type="wrong_output", condition="easy_spec", llm_elapsed_sec=4.0, eval_elapsed_sec=0.1)),
+                    json.dumps(self._p2_row(seed=2, passed=False, error_type="approval_denied", condition="python", mode="python", llm_elapsed_sec=3.0, eval_elapsed_sec=5.0)),
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        p2_dummy.write_text(
+            json.dumps(
+                self._p2_row(
+                    seed=0,
+                    mode="dummy",
+                    model="dummy",
+                    condition="dummy",
+                    passed=False,
+                    error_type="wrong_output",
+                    usage={},
+                    llm_elapsed_sec=0.0,
+                    eval_elapsed_sec=0.0001,
+                )
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+        self.assertEqual(import_jsonl(self.db_path, orig_log)["imported"], 2)
+        copy_res = import_jsonl(self.db_path, copy_log)
+        self.assertEqual((copy_res["imported"], copy_res["skipped"], copy_res["failed"]), (0, 2, 0))
+        self.assertEqual(import_jsonl(self.db_path, p2_real)["imported"], 3)
+        self.assertEqual(import_jsonl(self.db_path, p2_dummy)["imported"], 1)
+
+        conn = sqlite3.connect(self.db_path)
+        conn.row_factory = sqlite3.Row
+        try:
+            stats = compute_model_stats(conn)
+            self.assertNotIn("dummy", stats["by_model"])
+            self.assertNotIn("dummy", stats["by_condition"])
+            self.assertEqual(stats["by_source"]["cli-coding-agent"]["total_runs"], 2)  # NOT 4 from copy_log
+            self.assertEqual(stats["by_condition"]["easy_spec"]["scored_runs"], 2)
+            self.assertEqual(stats["by_condition"]["easy_spec"]["passed_runs"], 1)
+            self.assertEqual(stats["by_condition"]["easy_spec"]["pass_rate"], 0.5)
+            self.assertEqual(stats["by_condition"]["python"]["excluded_runs"], 1)
+            self.assertEqual(stats["by_condition"]["python"]["scored_runs"], 0)
+
+            stats_with_dummy = compute_model_stats(conn, exclude_dummy=False)
+            self.assertIn("dummy", stats_with_dummy["by_model"])
+
+            lat_no_dummy = compute_latency_stats(conn)
+            lat_with_dummy = compute_latency_stats(conn, exclude_dummy=False)
+            self.assertEqual(lat_no_dummy["count"], 6)  # 3 real p2 runs * 2 steps
+            self.assertEqual(lat_with_dummy["count"], 8)  # adds 2 dummy steps
+        finally:
+            conn.close()
+
+    def test_skip_project2_runs_already_traced_live_with_obs_run_id(self) -> None:
+        agent_obs.configure(db_path=self.db_path, store_content=True, enabled=True)
+        with agent_obs.start_run(source="invented-lang-bench", run_type="benchmark_trial", name="w01_first_squares", model="agent-qwen") as r_live:
+            live_id = r_live.run_id
+            r_live.set_status("completed")
+        self.assertTrue(agent_obs.flush(timeout=2.0))
+        agent_obs.shutdown(timeout=1.0)
+
+        p2_log = self.tmp / "p2_live.jsonl"
+        p2_log.write_text(json.dumps(self._p2_row(obs_run_id=live_id, passed=True, error_type="passed")) + "\n", encoding="utf-8")
+        res = import_jsonl(self.db_path, p2_log)
+        self.assertEqual((res["imported"], res["skipped"], res["failed"]), (0, 1, 0))
 
 
 if __name__ == "__main__":
