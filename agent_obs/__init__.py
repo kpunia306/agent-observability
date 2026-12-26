@@ -2,12 +2,17 @@
 
 from .importer import import_jsonl
 from .insights import (
+    build_dashboard_overview,
     compute_latency_stats,
     compute_model_stats,
     detect_failed_steps,
     detect_slow_steps,
     detect_stuck_loops,
+    get_run_detail,
+    list_runs,
 )
+from .prices import DEFAULT_PRICES, estimate_cost, load_prices, save_prices
+from .server import create_server
 from .sdk import (
     AgentObserver,
     ObsConfig,
@@ -29,21 +34,29 @@ from .sdk import (
 
 __all__ = [
     "AgentObserver",
+    "DEFAULT_PRICES",
     "ObsConfig",
     "RunHandle",
     "StepHandle",
     "TracedHTTPClient",
+    "build_dashboard_overview",
     "compute_latency_stats",
     "compute_model_stats",
     "configure",
     "configure_from_env",
+    "create_server",
     "detect_failed_steps",
     "detect_slow_steps",
     "detect_stuck_loops",
+    "estimate_cost",
     "flush",
     "get_config",
+    "get_run_detail",
     "get_stats",
     "import_jsonl",
+    "list_runs",
+    "load_prices",
+    "save_prices",
     "score",
     "shutdown",
     "start_run",

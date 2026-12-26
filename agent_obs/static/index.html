@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Agent Observability Dashboard</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <script src="/static/chart.umd.min.js"></script>
+  <style>
+    :root { --bg:#0f172a; --card:#1e293b; --line:#334155; --fg:#e2e8f0; --muted:#94a3b8; --accent:#38bdf8; --ok:#22c55e; --warn:#f59e0b; --err:#ef4444; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: var(--bg); color: var(--fg); line-height: 1.45; }
+    header, main { max-width: 1240px; margin: 0 auto; padding: 16px; }
+    header { display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--line); }
+    h1 { font-size: 1.25rem; margin: 0; }
+    h2 { font-size: 1rem; margin: 0 0 6px; }
+    .sub { color: var(--muted); font-size: 0.82rem; margin: 0 0 10px; }
+    .controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; font-size: 0.88rem; }
+    select, button, textarea { background: #0b1220; color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; font: inherit; }
+    button { background: #0284c7; border-color: #0284c7; cursor: pointer; font-weight: 600; }
+    button.sec { background: transparent; border-color: var(--line); font-weight: 500; }
+    .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 16px; }
+    .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 14px; margin-bottom: 16px; }
+    .card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 14px; margin-bottom: 14px; }
+    .kpi-v { font-size: 1.45rem; font-weight: 700; margin-top: 4px; }
+    canvas { max-height: 230px; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+    th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+    th { color: var(--muted); font-weight: 600; }
+    tr.click:hover { background: #263449; cursor: pointer; }
+    .pill { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 0.76rem; font-weight: 600; background: #334155; }
+    .p-ok, .p-completed { background: rgba(34,197,94,.2); color: #86efac; }
+    .p-error, .p-failed, .p-lost, .p-timeout { background: rgba(239,68,68,.2); color: #fca5a5; }
+    .p-warn, .p-unverified, .p-max_iterations, .p-denied, .p-running { background: rgba(245,158,11,.2); color: #fcd34d; }
+    .p-cache_hit { background: rgba(56,189,248,.2); color: #7dd3fc; }
+    pre { margin: 4px 0 0; padding: 8px; background: #0b1220; border-radius: 6px; overflow-x: auto; font-size: 0.78rem; max-height: 200px; white-space: pre-wrap; word-break: break-word; }
+    .indent { padding-left: 24px; }
+    .muted { color: var(--muted); }
+  </style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Agent Observability</h1>
+    <p id="headerNote" class="sub">Localhost trace store · loading…</p>
+  </div>
+  <div class="controls">
+    <label>Source
+      <select id="fSource"><option value="">all</option><option value="cli-coding-agent">cli-coding-agent</option><option value="invented-lang-bench">invented-lang-bench</option></select>
+    </label>
+    <label>Status
+      <select id="fStatus"><option value="">all</option><option value="completed">completed</option><option value="failed">failed</option><option value="error">error</option><option value="max_iterations">max_iterations</option><option value="unverified">unverified</option><option value="timeout">timeout</option><option value="running">running</option></select>
+    </label>
+    <label><input type="checkbox" id="fIncludeDev"> Include dummy / fake / smoke runs</label>
+    <button id="btnRefresh" type="button">Refresh</button>
+  </div>
+</header>
+<main>
+  <section id="kpis" class="kpis"></section>
+  <section class="grid2">
+    <div class="card"><h2>Step Latency (ms, excl. approval wait &amp; cache)</h2><p id="latSub" class="sub"></p><canvas id="chLatency"></canvas></div>
+    <div class="card"><h2>Billed Tokens (excl. cached calls)</h2><p id="tokSub" class="sub"></p><canvas id="chTokens"></canvas></div>
+    <div class="card"><h2>Outcomes by Status</h2><p id="outSub" class="sub"></p><canvas id="chOutcomes"></canvas></div>
+    <div class="card"><h2>Estimated Cost (USD, estimates only)</h2><p id="costSub" class="sub"></p><canvas id="chCost"></canvas></div>
+  </section>
+  <section class="grid2">
+    <div class="card"><h2>Condition / Model Pass Rates</h2><div id="condBox"></div></div>
+    <div class="card"><h2>Problems (Stuck Loops, Slow &amp; Failed Steps)</h2><div id="probBox"></div></div>
+  </section>
+  <section class="card">
+    <h2>Recent Runs (click row for step timeline)</h2>
+    <div id="runsBox"></div>
+  </section>
+  <section id="detailCard" class="card" style="display:none;">
+    <h2 id="detailTitle">Run Timeline</h2>
+    <p id="detailSub" class="sub"></p>
+    <div id="detailBody"></div>
+  </section>
+  <section class="card">
+    <h2>Editable Price Table (prices.json — estimates only)</h2>
+    <p class="sub">Local endpoints default to $0.00. Unconfigured remote models remain "unpriced".</p>
+    <textarea id="pricesJson" rows="7" style="width:100%; font-family:monospace; font-size:0.82rem;"></textarea>
+    <div style="margin-top:8px; display:flex; gap:10px; align-items:center;">
+      <button id="btnSavePrices" type="button">Save prices.json</button>
+      <span id="pricesMsg" class="sub" style="margin:0;"></span>
+    </div>
+  </section>
+</main>
+<script>
+const charts = {};
+function el(tag, cls, txt) {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (txt !== undefined && txt !== null) n.textContent = String(txt);
+  return n;
+}
+function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
+function fmtMs(v) { return v === null || v === undefined ? "not recorded" : `${Number(v).toFixed(1)} ms`; }
+function fmtTok(r) {
+  if (r.cached_only) return "0 (cached)";
+  if (r.prompt_tokens === null && r.completion_tokens === null && r.total_tokens === null) return "not recorded";
+  return `${r.prompt_tokens ?? "?"} / ${r.completion_tokens ?? "?"} (tot ${r.total_tokens ?? "?"})`;
+}
+function pill(status) {
+  const p = el("span", `pill p-${status || "unknown"}`, status === "running" ? "running (stuck/open)" : (status || "unknown"));
+  return p;
+}
+function renderChart(id, cfg) {
+  if (charts[id]) charts[id].destroy();
+  if (typeof Chart === "undefined") return;
+  charts[id] = new Chart(document.getElementById(id).getContext("2d"), cfg);
+}
+async function apiJson(url, opts) {
+  const r = await fetch(url, opts);
+  const data = await r.json();
+  if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+  return data;
+}
+function makeTable(headers, rows, onClickRow) {
+  const tbl = el("table");
+  const trH = el("tr");
+  headers.forEach(h => trH.appendChild(el("th", "", h)));
+  tbl.appendChild(el("thead")).appendChild(trH);
+  const tb = el("tbody");
+  rows.forEach(row => {
+    const tr = el("tr", onClickRow ? "click" : "");
+    row.cells.forEach(c => {
+      const td = el("td");
+      if (c instanceof Node) td.appendChild(c); else td.textContent = String(c);
+      tr.appendChild(td);
+    });
+    if (onClickRow) tr.addEventListener("click", () => onClickRow(row.raw));
+    tb.appendChild(tr);
+  });
+  tbl.appendChild(tb);
+  return tbl;
+}
+
+function renderOverview(ov) {
+  const s = ov.stats.overall, ch = ov.charts, lat = ov.latency;
+  document.getElementById("headerNote").textContent = `${ov.prices_note} (Scope: ${ov.include_dev ? "all runs incl. dummy/fake/smoke" : "real runs only"})`;
+  const kpiBox = document.getElementById("kpis");
+  clear(kpiBox);
+  const passStr = s.scored_runs ? `${s.passed_runs}/${s.scored_runs} (${(s.pass_rate * 100).toFixed(1)}%)` : "N/A";
+  [
+    ["Runs (n)", s.total_runs],
+    ["Scored Pass Rate", `${passStr} (excl=${s.excluded_runs})`],
+    ["Billed Tokens", `${s.total_tokens.toLocaleString()} (n=${ch.tokens_n}, cached excl=${ch.cached_excluded_calls})`],
+    ["Step Latency p50 / p95", lat.count ? `${lat.p50_ms} / ${lat.p95_ms} ms (n=${lat.count})` : "not recorded (n=0)"],
+    ["Estimated Cost", `$${s.estimated_cost_usd.toFixed(4)} (n=${ch.cost_n}, unpriced=${ch.unpriced_n})`]
+  ].forEach(([lbl, val]) => {
+    const c = el("div", "card");
+    c.appendChild(el("div", "sub", lbl));
+    c.appendChild(el("div", "kpi-v", val));
+    kpiBox.appendChild(c);
+  });
+
+  document.getElementById("latSub").textContent = `Sample size n = ${ch.latency_n} steps (iterations, cached LLM & python approval-wait excluded)`;
+  const latTypes = Object.entries(lat.by_step_type || {});
+  renderChart("chLatency", {
+    type: "bar",
+    data: {
+      labels: latTypes.map(([k, v]) => `${k} (n=${v.count})`),
+      datasets: [
+        { label: `p50 ms (n=${ch.latency_n})`, data: latTypes.map(([, v]) => v.p50_ms), backgroundColor: "#38bdf8" },
+        { label: `p95 ms (n=${ch.latency_n})`, data: latTypes.map(([, v]) => v.p95_ms), backgroundColor: "#f59e0b" }
+      ]
+    },
+    options: { responsive: true, plugins: { legend: { labels: { color: "#e2e8f0" } } }, scales: { x: { ticks: { color: "#e2e8f0" } }, y: { ticks: { color: "#e2e8f0" } } } }
+  });
+
+  document.getElementById("tokSub").textContent = `Sample size n = ${ch.tokens_n} billed runs (cached calls excluded=${ch.cached_excluded_calls}, not recorded=${ch.unrecorded_n})`;
+  const tokSrc = Object.entries(ov.stats.by_condition || {});
+  renderChart("chTokens", {
+    type: "bar",
+    data: {
+      labels: tokSrc.map(([k, v]) => `${k} (n=${v.token_runs_n})`),
+      datasets: [
+        { label: `Prompt tok (n=${ch.tokens_n})`, data: tokSrc.map(([, v]) => v.prompt_tokens), backgroundColor: "#38bdf8" },
+        { label: `Completion tok (n=${ch.tokens_n})`, data: tokSrc.map(([, v]) => v.completion_tokens), backgroundColor: "#a78bfa" }
+      ]
+    },
+    options: { responsive: true, plugins: { legend: { labels: { color: "#e2e8f0" } } }, scales: { x: { ticks: { color: "#e2e8f0" } }, y: { ticks: { color: "#e2e8f0" } } } }
+  });
+
+  document.getElementById("outSub").textContent = `Sample size n = ${ch.outcomes_n} runs`;
+  const outEnt = Object.entries(ov.outcomes || {});
+  renderChart("chOutcomes", {
+    type: "bar",
+    data: {
+      labels: outEnt.map(([k, v]) => `${k} (n=${v})`),
+      datasets: [{ label: `Runs (total n=${ch.outcomes_n})`, data: outEnt.map(([, v]) => v), backgroundColor: "#22c55e" }]
+    },
+    options: { responsive: true, plugins: { legend: { labels: { color: "#e2e8f0" } } }, scales: { x: { ticks: { color: "#e2e8f0" } }, y: { ticks: { color: "#e2e8f0" } } } }
+  });
+
+  document.getElementById("costSub").textContent = `Sample size n = ${ch.cost_n} priced runs (cached=0 tok, unpriced=${ch.unpriced_n}, not recorded=${ch.unrecorded_n}) · estimates only`;
+  const modEnt = Object.entries(ov.stats.by_model || {});
+  renderChart("chCost", {
+    type: "bar",
+    data: {
+      labels: modEnt.map(([k, v]) => `${k} (n=${v.priced_runs_n})`),
+      datasets: [{ label: `Estimated USD (n=${ch.cost_n})`, data: modEnt.map(([, v]) => v.estimated_cost_usd), backgroundColor: "#f59e0b" }]
+    },
+    options: { responsive: true, plugins: { legend: { labels: { color: "#e2e8f0" } } }, scales: { x: { ticks: { color: "#e2e8f0" } }, y: { ticks: { color: "#e2e8f0" } } } }
+  });
+
+  const condBox = document.getElementById("condBox");
+  clear(condBox);
+  condBox.appendChild(makeTable(["Condition", "Runs", "Pass Rate (n)", "Billed Tok", "Est. Cost"], Object.entries(ov.stats.by_condition || {}).map(([k, v]) => ({
+    cells: [k, v.total_runs, v.scored_runs ? `${v.passed_runs}/${v.scored_runs} (${(v.pass_rate * 100).toFixed(1)}%)` : "N/A", v.token_runs_n ? v.total_tokens.toLocaleString() : "not recorded", `$${v.estimated_cost_usd.toFixed(4)}`]
+  }))));
+
+  const probBox = document.getElementById("probBox");
+  clear(probBox);
+  const d = ov.detectors;
+  probBox.appendChild(el("div", "sub", `Stuck loops: ${d.stuck_loops.length} | Slow steps (>=10s, no wait): ${d.slow_steps.length} | Failed/lost steps: ${d.failed_steps.length}`));
+  const probRows = [];
+  d.stuck_loops.forEach(x => probRows.push({ raw: x.run_id, cells: ["stuck_loop", `${x.name} x${x.count} (seq ${x.first_seq}-${x.last_seq})`, x.run_id.slice(0, 12)] }));
+  d.slow_steps.slice(0, 8).forEach(x => probRows.push({ raw: x.run_id, cells: ["slow_step", `${x.name} (${(x.duration_ms / 1000).toFixed(1)}s)`, x.run_id.slice(0, 12)] }));
+  d.failed_steps.slice(0, 8).forEach(x => probRows.push({ raw: x.run_id, cells: [x.status, `${x.name}: ${x.error || ""}`.slice(0, 80), x.run_id.slice(0, 12)] }));
+  probBox.appendChild(probRows.length ? makeTable(["Problem", "Detail", "Run"], probRows, rid => loadDetail(rid)) : el("div", "muted", "No problems detected."));
+}
+
+function renderRuns(data) {
+  const box = document.getElementById("runsBox");
+  clear(box);
+  box.appendChild(makeTable(["Source", "Name / Task", "Condition", "Model", "Status", "Duration", "Billed Tokens (in/out)", "Est. Cost", "Flags"], data.runs.map(r => {
+    const flags = [];
+    if (r.dropped_events > 0) flags.push(`dropped:${r.dropped_events}`);
+    if (r.cached_calls > 0) flags.push(`cached:${r.cached_calls}`);
+    if (r.eval_pass !== null) flags.push(r.eval_pass >= 0.5 ? "PASS" : `FAIL(${r.eval_label || ""})`);
+    return {
+      raw: r.id,
+      cells: [r.source, r.name.slice(0, 60), r.condition, r.model || "not recorded", pill(r.status), fmtMs(r.duration_ms), fmtTok(r), r.cost.label, flags.join(" ") || "-"]
+    };
+  }), rid => loadDetail(rid)));
+}
+
+async function loadDetail(runId) {
+  const d = await apiJson(`/api/runs/${encodeURIComponent(runId)}`);
+  const card = document.getElementById("detailCard");
+  card.style.display = "block";
+  const r = d.run;
+  document.getElementById("detailTitle").textContent = `${r.source}: ${r.name}`;
+  document.getElementById("detailSub").textContent = `id=${r.id} | status=${r.status} | model=${r.model || "?"} | dur=${fmtMs(r.duration_ms)} | tokens=${fmtTok(r)} | cost=${r.cost.label} | dropped=${r.dropped_events}`;
+  const body = document.getElementById("detailBody");
+  clear(body);
+  if (r.error) body.appendChild(el("pre", "", `Run Error: ${r.error}`));
+  d.steps.forEach(s => {
+    const wrap = el("div", s.parent_step_id ? "card indent" : "card");
+    const hdr = el("div");
+    hdr.appendChild(el("strong", "", `#${s.seq} [${s.step_type}] ${s.name} `));
+    hdr.appendChild(pill(s.status));
+    const tStr = (s.prompt_tokens === null && s.completion_tokens === null) ? "not recorded" : `${s.prompt_tokens ?? "?"}/${s.completion_tokens ?? "?"}${s.cache_hit ? " (cached)" : ""}`;
+    hdr.appendChild(el("span", "muted", ` · dur=${fmtMs(s.duration_ms)} · tok=${tStr}${s.meta && s.meta.includes_approval_wait ? " · includes approval wait" : ""}`));
+    wrap.appendChild(hdr);
+    if (s.error) wrap.appendChild(el("pre", "", `error: ${s.error}`));
+    if (s.input_json !== null) wrap.appendChild(el("pre", "", `in: ${s.input_json}`));
+    if (s.output_json !== null) wrap.appendChild(el("pre", "", `out: ${s.output_json}`));
+    body.appendChild(wrap);
+  });
+  card.scrollIntoView({ behavior: "smooth" });
+}
+
+async function refreshAll() {
+  const src = encodeURIComponent(document.getElementById("fSource").value);
+  const st = encodeURIComponent(document.getElementById("fStatus").value);
+  const dev = document.getElementById("fIncludeDev").checked ? "1" : "0";
+  const [ov, runs, prices] = await Promise.all([
+    apiJson(`/api/overview?include_dev=${dev}`),
+    apiJson(`/api/runs?source=${src}&status=${st}&include_dev=${dev}`),
+    apiJson("/api/prices")
+  ]);
+  renderOverview(ov);
+  renderRuns(runs);
+  document.getElementById("pricesJson").value = JSON.stringify(prices, null, 2);
+}
+
+document.getElementById("btnRefresh").addEventListener("click", refreshAll);
+document.getElementById("fSource").addEventListener("change", refreshAll);
+document.getElementById("fStatus").addEventListener("change", refreshAll);
+document.getElementById("fIncludeDev").addEventListener("change", refreshAll);
+document.getElementById("btnSavePrices").addEventListener("click", async () => {
+  const msg = document.getElementById("pricesMsg");
+  try {
+    const parsed = JSON.parse(document.getElementById("pricesJson").value);
+    await apiJson("/api/prices", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(parsed) });
+    msg.textContent = "Saved.";
+    await refreshAll();
+  } catch (e) {
+    msg.textContent = `Error: ${e.message}`;
+  }
+});
+refreshAll().catch(e => { document.getElementById("headerNote").textContent = `Error: ${e.message}`; });
+</script>
+</body>
+</html>

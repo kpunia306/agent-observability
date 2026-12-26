@@ -572,8 +572,10 @@ class TestPhase4Importer(unittest.TestCase):
             self.assertIn("dummy", stats_with_dummy["by_model"])
 
             lat_no_dummy = compute_latency_stats(conn)
-            lat_with_dummy = compute_latency_stats(conn, exclude_dummy=False)
-            self.assertEqual(lat_no_dummy["count"], 6)  # 3 real p2 runs * 2 steps
+            lat_with_wait = compute_latency_stats(conn, exclude_approval_wait=False)
+            lat_with_dummy = compute_latency_stats(conn, exclude_dummy=False, exclude_approval_wait=False)
+            self.assertEqual(lat_no_dummy["count"], 5)  # 2*2 invented steps + 1 python llm step (approval-wait eval excluded)
+            self.assertEqual(lat_with_wait["count"], 6)
             self.assertEqual(lat_with_dummy["count"], 8)  # adds 2 dummy steps
         finally:
             conn.close()
