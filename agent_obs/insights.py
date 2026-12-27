@@ -552,32 +552,47 @@ def detect_stuck_loops(
     sql = (
         "SELECT s.run_id, s.id, s.seq, s.iteration, s.step_type, s.name, s.call_signature, s.status "
         f"FROM steps s JOIN runs r ON r.id = s.run_id WHERE {' AND '.join(clauses)} "
-        "ORDER BY s.run_id ASC, s.step_type ASC, s.seq ASC"
+        "ORDER BY s.run_id ASC, s.seq ASC"
     )
     fail_statuses = {"error", "timeout", "denied", "lost"}
+    reset_tools = {"edit_file", "write_file"}
     findings: list[dict[str, Any]] = []
     consec_step_sets: dict[tuple[str, str, str], set[str]] = {}
+    raw_repeat_failures: list[tuple[tuple[str, str, str], list[dict[str, Any]]]] = []
+    cur_run: str | None = None
+    streak_by_st: dict[str, list[dict[str, Any]]] = {}
     failing_by_key: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
-    cur_key: tuple[str, str, str] | None = None
-    streak: list[dict[str, Any]] = []
 
-    def _flush() -> None:
-        if len(streak) >= min_repeats and cur_key is not None:
-            ids = [x["id"] for x in streak]
-            consec_step_sets.setdefault(cur_key, set()).update(ids)
+    def _flush_streak(st_items: list[dict[str, Any]]) -> None:
+        if len(st_items) >= min_repeats:
+            key = (st_items[0]["run_id"], st_items[0]["step_type"], st_items[0]["call_signature"])
+            ids = [x["id"] for x in st_items]
+            consec_step_sets.setdefault(key, set()).update(ids)
             findings.append(
                 {
-                    "run_id": streak[0]["run_id"],
-                    "step_type": streak[0]["step_type"],
-                    "name": streak[0]["name"],
-                    "call_signature": streak[0]["call_signature"],
-                    "count": len(streak),
-                    "first_seq": streak[0]["seq"],
-                    "last_seq": streak[-1]["seq"],
+                    "run_id": st_items[0]["run_id"],
+                    "step_type": st_items[0]["step_type"],
+                    "name": st_items[0]["name"],
+                    "call_signature": st_items[0]["call_signature"],
+                    "count": len(st_items),
+                    "first_seq": st_items[0]["seq"],
+                    "last_seq": st_items[-1]["seq"],
                     "step_ids": ids,
                     "reason": "consecutive",
                 }
             )
+
+    def _flush_failures() -> None:
+        for key, fail_items in failing_by_key.items():
+            if len(fail_items) >= min_repeats:
+                raw_repeat_failures.append((key, list(fail_items)))
+        failing_by_key.clear()
+
+    def _flush_run() -> None:
+        for st_items in streak_by_st.values():
+            _flush_streak(st_items)
+        streak_by_st.clear()
+        _flush_failures()
 
     for row in conn.execute(sql, params):
         item = {
@@ -590,19 +605,27 @@ def detect_stuck_loops(
             "call_signature": row[6],
             "status": row[7],
         }
-        key = (item["run_id"], item["step_type"], item["call_signature"])
+        if item["run_id"] != cur_run:
+            _flush_run()
+            cur_run = item["run_id"]
+
+        st = item["step_type"]
+        cur_streak = streak_by_st.get(st, [])
+        if cur_streak and cur_streak[-1]["call_signature"] == item["call_signature"]:
+            cur_streak.append(item)
+        else:
+            if cur_streak:
+                _flush_streak(cur_streak)
+            streak_by_st[st] = [item]
+
+        key = (item["run_id"], st, item["call_signature"])
         if item["status"] in fail_statuses:
             failing_by_key.setdefault(key, []).append(item)
-        if key == cur_key:
-            streak.append(item)
-        else:
-            _flush()
-            cur_key, streak = key, [item]
-    _flush()
+        elif item["status"] == "ok" and st == "tool" and item["name"] in reset_tools:
+            _flush_failures()
+    _flush_run()
 
-    for key, fail_items in failing_by_key.items():
-        if len(fail_items) < min_repeats:
-            continue
+    for key, fail_items in raw_repeat_failures:
         f_ids = [x["id"] for x in fail_items]
         if all(sid in consec_step_sets.get(key, set()) for sid in f_ids):
             continue

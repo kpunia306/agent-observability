@@ -382,6 +382,32 @@ class Phase6DashboardTests(unittest.TestCase):
             fc = detect_stuck_loops(conn, run_id="r_consec_err")
             self.assertEqual(len(fc), 1)
             self.assertEqual(fc[0]["reason"], "consecutive")
+
+            # 5. Successful edit_file or write_file resets failure count: fail, edit, fail, edit, fail, edit, pass -> NOT flagged
+            _add_run("r_edit_resets", [
+                ("run_command", "sig_cmd", "error"),
+                ("edit_file", "sig_e1", "ok"),
+                ("run_command", "sig_cmd", "error"),
+                ("edit_file", "sig_e2", "ok"),
+                ("run_command", "sig_cmd", "error"),
+                ("write_file", "sig_w3", "ok"),
+                ("run_command", "sig_cmd", "ok"),
+            ])
+            self.assertEqual(detect_stuck_loops(conn, run_id="r_edit_resets"), [])
+
+            # 6. 3 failed edit_file calls with only read_file calls between them still ARE flagged
+            _add_run("r_3_err_edits_reads", [
+                ("edit_file", "sig_bad_edit", "error"),
+                ("read_file", "sig_r1", "ok"),
+                ("edit_file", "sig_bad_edit", "error"),
+                ("read_file", "sig_r2", "ok"),
+                ("edit_file", "sig_bad_edit", "error"),
+            ])
+            f_er = detect_stuck_loops(conn, run_id="r_3_err_edits_reads")
+            self.assertEqual(len(f_er), 1)
+            self.assertEqual(f_er[0]["call_signature"], "sig_bad_edit")
+            self.assertEqual(f_er[0]["count"], 3)
+            self.assertEqual(f_er[0]["reason"], "repeated_failure")
         finally:
             conn.close()
 
