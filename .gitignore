@@ -11,4 +11,5 @@ __pycache__/
 logs/
 *.key
 .agent_obs_hmac.key
+prices.json
 
