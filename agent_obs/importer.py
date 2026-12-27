@@ -312,8 +312,8 @@ def _build_p2_events(
     if not isinstance(passed, bool):
         raise ValueError("Project 2 row 'passed' must be boolean")
 
-    started_dt = _parse_iso(row.get("timestamp"))
-    if started_dt is None:
+    ts_dt = _parse_iso(row.get("timestamp"))
+    if ts_dt is None:
         raise ValueError("Project 2 row missing valid ISO timestamp")
 
     llm_ms = _ms_from_sec(row.get("llm_elapsed_sec"))
@@ -322,7 +322,13 @@ def _build_p2_events(
         total_ms = round(llm_ms + eval_ms, 3)
     else:
         total_ms = llm_ms if llm_ms is not None else eval_ms
-    ended_dt = (started_dt + timedelta(milliseconds=total_ms)) if total_ms is not None else None
+    # grader.py records timestamp before trial start; phase5.run_dummy_trial records timestamp after eval ends.
+    if str(row.get("mode") or "").lower() == "dummy" and total_ms is not None:
+        ended_dt = ts_dt
+        started_dt = ts_dt - timedelta(milliseconds=total_ms)
+    else:
+        started_dt = ts_dt
+        ended_dt = (started_dt + timedelta(milliseconds=total_ms)) if total_ms is not None else None
 
     usage = row.get("usage") if isinstance(row.get("usage"), dict) else {}
     pt = _int_or_none(usage.get("prompt_tokens"))

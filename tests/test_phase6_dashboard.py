@@ -17,10 +17,11 @@ from agent_obs import (
     create_server,
     detect_max_iterations,
     detect_ollama_overlaps,
+    detect_stuck_loops,
     import_jsonl,
 )
 from agent_obs.prices import load_prices
-from agent_obs.store import connect_sqlite, init_schema
+from agent_obs.store import apply_event, connect_sqlite, init_schema
 
 
 class Phase6DashboardTests(unittest.TestCase):
@@ -148,10 +149,11 @@ class Phase6DashboardTests(unittest.TestCase):
             self.assertEqual(ov["overlap"]["unreliable_steps_n"], 2)
             self.assertTrue(ov["latency"]["latency_unreliable"])
             self.assertEqual(ov["latency"]["unreliable_count"], 2)
+            self.assertNotIn("reliable_p50_ms", ov["latency"])
             llm_st = ov["latency"]["by_step_type"]["llm"]
             self.assertEqual(llm_st["unreliable_count"], 2)
             self.assertEqual(llm_st["reliable_count"], 3)
-            self.assertEqual(llm_st["reliable_p50_ms"], 4000.0)
+            self.assertNotIn("reliable_p50_ms", llm_st)
 
             # Filtering down to just task w01 (one single run) MUST STILL remember its Ollama overlap!
             ov_w01 = build_dashboard_overview(conn, price_table=ptable, task_id="w01")
@@ -248,6 +250,7 @@ class Phase6DashboardTests(unittest.TestCase):
         # Verify UI HTML features & HTTP filters
         html = (Path(__file__).resolve().parent.parent / "agent_obs" / "static" / "index.html").read_text(encoding="utf-8")
         self.assertNotIn("innerHTML", html)
+        self.assertNotIn("Serial LLM comparison", html)
         self.assertIn("Pass Rates by Condition (not pooled)", html)
         self.assertNotIn("Scored Pass Rate", html)
         self.assertIn("Duration: not recorded", html)
@@ -294,6 +297,93 @@ class Phase6DashboardTests(unittest.TestCase):
         finally:
             srv.shutdown()
             srv.server_close()
+
+    def test_serial_20s_3s_20s_no_overlap_and_dummy_end_timestamp(self) -> None:
+        serial_log = self.tmp / "serial_20_3_20.jsonl"
+        rows = [
+            self._p2_row(ts="2026-12-26T10:00:00+00:00", task_id="w01", condition="easy_spec", seed=0, passed=True, llm_sec=20.0, eval_sec=0.01),
+            self._p2_row(ts="2026-12-26T10:00:20.020000+00:00", task_id="w02", condition="easy_spec", seed=0, passed=True, llm_sec=3.0, eval_sec=0.01),
+            self._p2_row(ts="2026-12-26T10:00:23.040000+00:00", task_id="w03", condition="easy_spec", seed=0, passed=True, llm_sec=20.0, eval_sec=0.01),
+        ]
+        serial_log.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+        import_jsonl(self.db_path, serial_log)
+
+        dummy_log = self.tmp / "dummy.jsonl"
+        dummy_row = self._p2_row(
+            ts="2026-12-26T08:58:00+00:00", task_id="w01", condition="dummy", seed=0,
+            passed=False, llm_sec=0.0, eval_sec=0.25, mode="dummy", model="dummy-zero", base_url="", pt=None, ct=None,
+        )
+        dummy_log.write_text(json.dumps(dummy_row) + "\n", encoding="utf-8")
+        import_jsonl(self.db_path, dummy_log)
+
+        conn = connect_sqlite(self.db_path, read_only=True)
+        try:
+            ovl_runs, ovl_steps = detect_ollama_overlaps(conn)
+            self.assertEqual(ovl_runs, set())
+            self.assertEqual(ovl_steps, set())
+            d_row = conn.execute("SELECT started_at, ended_at FROM runs WHERE model = 'dummy-zero'").fetchone()
+            self.assertEqual(d_row[0], "2026-12-26T08:57:59.750000+00:00")
+            self.assertEqual(d_row[1], "2026-12-26T08:58:00+00:00")
+        finally:
+            conn.close()
+
+    def test_stuck_loops_failing_nonconsecutive_and_repeated_ok_reads_allowed(self) -> None:
+        conn = connect_sqlite(self.db_path)
+        try:
+            def _add_run(run_id: str, steps: list[tuple[str, str, str]]) -> None:
+                apply_event(conn, {
+                    "kind": "run_start",
+                    "payload": {
+                        "id": run_id, "source": "cli-coding-agent", "run_type": "agent", "name": run_id,
+                        "status": "max_iterations", "model": "agent-qwen", "base_url": "http://localhost:11434/v1",
+                        "started_at": "2026-12-26T12:00:00+00:00",
+                    },
+                })
+                for seq, (tname, sig, st) in enumerate(steps, start=1):
+                    apply_event(conn, {
+                        "kind": "step",
+                        "payload": {
+                            "id": f"{run_id}:s{seq}", "run_id": run_id, "seq": seq, "iteration": seq,
+                            "step_type": "tool", "name": tname, "status": st, "call_signature": sig,
+                        },
+                    })
+                conn.commit()
+
+            # 1. A-B-A-B with only 2 failures -> not 3+ failures yet
+            _add_run("r_abab2", [("edit_file", "sig_A", "error"), ("read_file", "sig_B", "ok"), ("edit_file", "sig_A", "error"), ("read_file", "sig_B", "ok")])
+            self.assertEqual(detect_stuck_loops(conn, run_id="r_abab2"), [])
+
+            # 2. Alternating A-B-A-B-A-B where A fails 3 times -> flagged once; B (3x ok) is NOT flagged
+            _add_run("r_abab3", [
+                ("edit_file", "sig_A", "error"), ("read_file", "sig_B", "ok"),
+                ("edit_file", "sig_A", "error"), ("read_file", "sig_B", "ok"),
+                ("edit_file", "sig_A", "error"), ("read_file", "sig_B", "ok"),
+            ])
+            f3 = detect_stuck_loops(conn, run_id="r_abab3")
+            self.assertEqual(len(f3), 1)
+            self.assertEqual(f3[0]["call_signature"], "sig_A")
+            self.assertEqual(f3[0]["count"], 3)
+            self.assertEqual(f3[0]["first_seq"], 1)
+            self.assertEqual(f3[0]["last_seq"], 5)
+            self.assertEqual(f3[0]["reason"], "repeated_failure")
+
+            # 3. Repeated successful reads with edits between them -> NOT flagged
+            _add_run("r_ok_reads", [
+                ("read_file", "sig_read_a", "ok"), ("edit_file", "sig_edit_1", "ok"),
+                ("read_file", "sig_read_a", "ok"), ("edit_file", "sig_edit_2", "ok"),
+                ("read_file", "sig_read_a", "ok"),
+            ])
+            self.assertEqual(detect_stuck_loops(conn, run_id="r_ok_reads"), [])
+
+            # 4. Consecutive identical failures -> single deduplicated consecutive finding
+            _add_run("r_consec_err", [
+                ("edit_file", "sig_C", "error"), ("edit_file", "sig_C", "error"), ("edit_file", "sig_C", "error"),
+            ])
+            fc = detect_stuck_loops(conn, run_id="r_consec_err")
+            self.assertEqual(len(fc), 1)
+            self.assertEqual(fc[0]["reason"], "consecutive")
+        finally:
+            conn.close()
 
 
 if __name__ == "__main__":

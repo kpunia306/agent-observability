@@ -239,11 +239,7 @@ function renderOverview(ov) {
   const banner = document.getElementById("overlapBanner");
   if (ovl.latency_unreliable) {
     banner.style.display = "block";
-    const llmSt = (lat.by_step_type && lat.by_step_type.llm) || null;
-    const relTxt = (llmSt && llmSt.reliable_count > 0)
-      ? ` Serial LLM comparison (n=${llmSt.reliable_count}): p50=${llmSt.reliable_p50_ms} ms, p95=${llmSt.reliable_p95_ms} ms (vs all LLM n=${llmSt.count}: p50=${llmSt.p50_ms} ms, p95=${llmSt.p95_ms} ms).`
-      : (lat.reliable_count > 0 ? ` Serial-only steps (n=${lat.reliable_count}): p50=${lat.reliable_p50_ms} ms.` : "");
-    banner.textContent = `Concurrent Ollama overlap detected on local endpoint: ${ovl.unreliable_runs_n} run(s) / ${ovl.unreliable_steps_n} step(s) overlapped in active intervals — those latencies are marked unreliable.${relTxt}`;
+    banner.textContent = `Concurrent Ollama overlap detected on local endpoint: ${ovl.unreliable_runs_n} run(s) / ${ovl.unreliable_steps_n} step(s) overlapped in active intervals — those latencies are marked unreliable.`;
   } else {
     banner.style.display = "none";
     banner.textContent = "";
@@ -400,7 +396,7 @@ function renderOverview(ov) {
   probBox.appendChild(el("div", "sub", `Max-iterations: ${d.max_iterations_n || 0} | Stuck loops: ${d.stuck_loops.length} | Slow steps (>=10s, no wait): ${d.slow_steps.length} | Failed/lost steps: ${d.failed_steps.length}`));
   const probRows = [];
   (d.max_iterations || []).slice(0, 8).forEach(x => probRows.push({ raw: x.run_id, cells: ["max_iterations", `${x.name.slice(0, 50)} (${x.iterations ?? "?"} iters)`, x.run_id.slice(0, 12)] }));
-  d.stuck_loops.slice(0, 8).forEach(x => probRows.push({ raw: x.run_id, cells: ["stuck_loop", `${x.name} x${x.count} (seq ${x.first_seq}-${x.last_seq})`, x.run_id.slice(0, 12)] }));
+  d.stuck_loops.slice(0, 8).forEach(x => probRows.push({ raw: x.run_id, cells: ["stuck_loop", `${x.name} x${x.count}${x.reason === "repeated_failure" ? " failing" : ""} (seq ${x.first_seq}-${x.last_seq})`, x.run_id.slice(0, 12)] }));
   d.slow_steps.slice(0, 8).forEach(x => probRows.push({ raw: x.run_id, cells: ["slow_step", `${x.name} (${(x.duration_ms / 1000).toFixed(1)}s${x.latency_unreliable ? ", unreliable" : ""})`, x.run_id.slice(0, 12)] }));
   d.failed_steps.slice(0, 8).forEach(x => probRows.push({ raw: x.run_id, cells: [x.status, `${x.name}: ${x.error || ""}`.slice(0, 80), x.run_id.slice(0, 12)] }));
   probBox.appendChild(probRows.length ? makeTable(["Problem", "Detail", "Run"], probRows, rid => loadDetail(rid)) : el("div", "muted", "No problems detected."));

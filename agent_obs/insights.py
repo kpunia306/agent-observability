@@ -338,10 +338,9 @@ def compute_latency_stats(
         f"FROM steps s JOIN runs r ON r.id = s.run_id WHERE {' AND '.join(clauses)}"
     )
     all_ms: list[float] = []
-    reliable_ms: list[float] = []
     unreliable_count = 0
+    reliable_count = 0
     grouped: dict[str, list[float]] = {}
-    grouped_rel: dict[str, list[float]] = {}
     grouped_unrel_n: dict[str, int] = {}
     for sid, rid, st, dur, cache_hit in conn.execute(sql, params):
         ms = float(dur)
@@ -351,28 +350,21 @@ def compute_latency_stats(
             unreliable_count += 1
             grouped_unrel_n[st] = grouped_unrel_n.get(st, 0) + 1
         else:
-            reliable_ms.append(ms)
-            grouped_rel.setdefault(st, []).append(ms)
+            reliable_count += 1
         grouped.setdefault(st, []).append(ms)
 
     out = _summarize_ms(all_ms)
     by_st: dict[str, Any] = {}
     for st, vals in sorted(grouped.items()):
         entry = _summarize_ms(vals)
-        rel_vals = grouped_rel.get(st, [])
-        rel_s = _summarize_ms(rel_vals)
-        entry["unreliable_count"] = grouped_unrel_n.get(st, 0)
-        entry["reliable_count"] = len(rel_vals)
-        entry["reliable_p50_ms"] = rel_s["p50_ms"]
-        entry["reliable_p95_ms"] = rel_s["p95_ms"]
+        unrel_n = grouped_unrel_n.get(st, 0)
+        entry["unreliable_count"] = unrel_n
+        entry["reliable_count"] = len(vals) - unrel_n
         by_st[st] = entry
     out["by_step_type"] = by_st
     out["unreliable_count"] = unreliable_count
-    out["reliable_count"] = len(reliable_ms)
+    out["reliable_count"] = reliable_count
     out["latency_unreliable"] = unreliable_count > 0
-    rel_sum = _summarize_ms(reliable_ms)
-    out["reliable_p50_ms"] = rel_sum["p50_ms"]
-    out["reliable_p95_ms"] = rel_sum["p95_ms"]
     return out
 
 
@@ -541,7 +533,7 @@ def detect_stuck_loops(
     task_id: str | None = None,
     seed: int | None = None,
 ) -> list[dict[str, Any]]:
-    """Detect >=min_repeats consecutive identical call_signatures per (run_id, step_type)."""
+    """Detect >=min_repeats consecutive identical calls OR >=min_repeats failing calls with the same signature per run."""
     min_repeats = max(2, min_repeats)
     clauses, params = _step_filter_sql_and_params(
         run_id=run_id,
@@ -558,16 +550,21 @@ def detect_stuck_loops(
     )
     clauses.extend(["s.step_type != 'iteration'", "s.call_signature IS NOT NULL", "s.status != 'lost'"])
     sql = (
-        "SELECT s.run_id, s.id, s.seq, s.iteration, s.step_type, s.name, s.call_signature "
+        "SELECT s.run_id, s.id, s.seq, s.iteration, s.step_type, s.name, s.call_signature, s.status "
         f"FROM steps s JOIN runs r ON r.id = s.run_id WHERE {' AND '.join(clauses)} "
         "ORDER BY s.run_id ASC, s.step_type ASC, s.seq ASC"
     )
+    fail_statuses = {"error", "timeout", "denied", "lost"}
     findings: list[dict[str, Any]] = []
+    consec_step_sets: dict[tuple[str, str, str], set[str]] = {}
+    failing_by_key: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
     cur_key: tuple[str, str, str] | None = None
     streak: list[dict[str, Any]] = []
 
     def _flush() -> None:
-        if len(streak) >= min_repeats:
+        if len(streak) >= min_repeats and cur_key is not None:
+            ids = [x["id"] for x in streak]
+            consec_step_sets.setdefault(cur_key, set()).update(ids)
             findings.append(
                 {
                     "run_id": streak[0]["run_id"],
@@ -577,7 +574,8 @@ def detect_stuck_loops(
                     "count": len(streak),
                     "first_seq": streak[0]["seq"],
                     "last_seq": streak[-1]["seq"],
-                    "step_ids": [x["id"] for x in streak],
+                    "step_ids": ids,
+                    "reason": "consecutive",
                 }
             )
 
@@ -590,14 +588,39 @@ def detect_stuck_loops(
             "step_type": row[4],
             "name": row[5],
             "call_signature": row[6],
+            "status": row[7],
         }
         key = (item["run_id"], item["step_type"], item["call_signature"])
+        if item["status"] in fail_statuses:
+            failing_by_key.setdefault(key, []).append(item)
         if key == cur_key:
             streak.append(item)
         else:
             _flush()
             cur_key, streak = key, [item]
     _flush()
+
+    for key, fail_items in failing_by_key.items():
+        if len(fail_items) < min_repeats:
+            continue
+        f_ids = [x["id"] for x in fail_items]
+        if all(sid in consec_step_sets.get(key, set()) for sid in f_ids):
+            continue
+        findings.append(
+            {
+                "run_id": fail_items[0]["run_id"],
+                "step_type": fail_items[0]["step_type"],
+                "name": fail_items[0]["name"],
+                "call_signature": fail_items[0]["call_signature"],
+                "count": len(fail_items),
+                "first_seq": fail_items[0]["seq"],
+                "last_seq": fail_items[-1]["seq"],
+                "step_ids": f_ids,
+                "reason": "repeated_failure",
+            }
+        )
+
+    findings.sort(key=lambda x: (x["run_id"], x["first_seq"], x["step_type"]))
     return findings
 
 
