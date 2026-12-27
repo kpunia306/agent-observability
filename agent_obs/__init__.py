@@ -1,6 +1,12 @@
 """Minimal fail-safe LLM and agent observability SDK."""
 
-from .importer import import_jsonl
+import importlib
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .importer import import_jsonl
+    from .server import create_server
+
 from .insights import (
     build_dashboard_overview,
     compute_latency_over_time,
@@ -16,7 +22,6 @@ from .insights import (
     list_runs,
 )
 from .prices import DEFAULT_PRICES, estimate_cost, load_prices, save_prices
-from .server import create_server
 from .sdk import (
     AgentObserver,
     ObsConfig,
@@ -35,6 +40,28 @@ from .sdk import (
     trace_step,
     wrap_client,
 )
+
+_LAZY_ATTRS: dict[str, tuple[str, str]] = {
+    "import_jsonl": (".importer", "import_jsonl"),
+    "create_server": (".server", "create_server"),
+}
+
+
+def __getattr__(name: str) -> Any:
+    """Lazy-load CLI submodules so `python -m agent_obs.server|importer` avoids runpy warnings."""
+    target = _LAZY_ATTRS.get(name)
+    if target is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    mod_name, attr_name = target
+    mod = importlib.import_module(mod_name, __name__)
+    val = getattr(mod, attr_name)
+    globals()[name] = val
+    return val
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(__all__))
+
 
 __all__ = [
     "AgentObserver",

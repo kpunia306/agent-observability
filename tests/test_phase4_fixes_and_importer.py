@@ -22,7 +22,7 @@ from agent_obs.sanitize import REDACTED, redact_string
 
 
 def _load_p1_file_tools():
-    p1_dir = Path("/Users/krishpunia/.gemini/antigravity/scratch/cli-coding-agent")
+    p1_dir = Path(__file__).resolve().parent.parent.parent / "cli-coding-agent"
     p1_tools = p1_dir / "file_tools.py"
     if not p1_tools.is_file():
         return None

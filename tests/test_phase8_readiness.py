@@ -7,6 +7,8 @@ import io
 import json
 from pathlib import Path
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -425,6 +427,22 @@ class Phase8ReadinessTests(unittest.TestCase):
             self.assertEqual(ov_runs, {"r_ov1", "r_ov2"})
         finally:
             conn.close()
+
+    def test_cli_module_invocation_emits_no_runtime_warning(self) -> None:
+        from agent_obs import create_server, import_jsonl
+
+        self.assertTrue(callable(create_server))
+        self.assertTrue(callable(import_jsonl))
+        repo_root = str(Path(__file__).resolve().parent.parent)
+        for mod in ("agent_obs.server", "agent_obs.importer"):
+            res = subprocess.run(
+                [sys.executable, "-W", "error", "-m", mod, "--help"],
+                cwd=repo_root,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0, msg=f"{mod} stderr: {res.stderr}")
+            self.assertNotIn("RuntimeWarning", res.stderr)
 
 
 if __name__ == "__main__":
