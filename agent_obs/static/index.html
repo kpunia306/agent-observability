@@ -466,7 +466,8 @@ function renderRuns(data) {
   }), rid => loadDetail(rid)));
 }
 
-async function loadDetail(runId) {
+async function loadDetail(runId, opts) {
+  const scroll = !opts || opts.scroll !== false;
   const d = await apiJson(`/api/runs/${encodeURIComponent(runId)}`);
   const card = document.getElementById("detailCard");
   card.style.display = "block";
@@ -518,7 +519,35 @@ async function loadDetail(runId) {
     if (s.output_json !== null) wrap.appendChild(el("pre", "", `out: ${s.output_json}`));
     body.appendChild(wrap);
   });
-  card.scrollIntoView({ behavior: "smooth" });
+  if (scroll) card.scrollIntoView({ behavior: "smooth" });
+}
+
+function applyInitialUrlParams() {
+  const sp = new URLSearchParams(window.location.search);
+  const map = {
+    source: "fSource",
+    status: "fStatus",
+    model: "fModel",
+    condition: "fCondition",
+    task_id: "fTaskId",
+    seed: "fSeed",
+    date_from: "fDateFrom",
+    date_to: "fDateTo",
+  };
+  Object.entries(map).forEach(([k, id]) => {
+    const v = sp.get(k);
+    if (v) {
+      const sel = document.getElementById(id);
+      if (sel.tagName === "SELECT" && ![...sel.options].some(o => o.value === v)) {
+        const opt = el("option", "", v);
+        opt.value = v;
+        sel.appendChild(opt);
+      }
+      sel.value = v;
+    }
+  });
+  if (sp.get("include_dev") === "1") document.getElementById("fIncludeDev").checked = true;
+  return sp.get("run_id");
 }
 
 async function refreshAll() {
@@ -561,7 +590,10 @@ document.getElementById("btnSavePrices").addEventListener("click", async () => {
     msg.textContent = `Error: ${e.message}`;
   }
 });
-refreshAll().catch(e => { document.getElementById("headerNote").textContent = `Error: ${e.message}`; });
+const initialRunId = applyInitialUrlParams();
+refreshAll()
+  .then(() => (initialRunId ? loadDetail(initialRunId, { scroll: false }) : null))
+  .catch(e => { document.getElementById("headerNote").textContent = `Error: ${e.message}`; });
 </script>
 </body>
 </html>
