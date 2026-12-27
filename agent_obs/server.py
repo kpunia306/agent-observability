@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from datetime import date, datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -26,6 +27,43 @@ def _is_valid_local_host(host_header: str | None) -> bool:
     except ValueError:
         return False
     return bool(hostname and hostname.lower() in _ALLOWED_HOSTS)
+
+
+def _validate_iso_param(raw: str, name: str) -> str:
+    txt = raw.strip()
+    chk = txt[:-1] + "+00:00" if txt.endswith("Z") else txt
+    try:
+        if len(chk) == 10:
+            date.fromisoformat(chk)
+        else:
+            datetime.fromisoformat(chk)
+    except ValueError as exc:
+        raise ValueError(f"invalid {name}: expected YYYY-MM-DD or ISO-8601") from exc
+    return txt
+
+
+def _parse_run_filters(qs: dict[str, list[str]]) -> dict[str, Any]:
+    include_dev = qs.get("include_dev", ["0"])[0] in {"1", "true", "yes"}
+    seed_raw = qs.get("seed", [""])[0].strip()
+    seed = None
+    if seed_raw:
+        try:
+            seed = int(seed_raw)
+        except ValueError as exc:
+            raise ValueError("invalid seed: expected integer") from exc
+    df_raw = qs.get("date_from", [""])[0].strip()
+    dt_raw = qs.get("date_to", [""])[0].strip()
+    return {
+        "include_dev": include_dev,
+        "source": qs.get("source", [""])[0] or None,
+        "status": qs.get("status", [""])[0] or None,
+        "model": qs.get("model", [""])[0] or None,
+        "date_from": _validate_iso_param(df_raw, "date_from") if df_raw else None,
+        "date_to": _validate_iso_param(dt_raw, "date_to") if dt_raw else None,
+        "condition": qs.get("condition", [""])[0] or None,
+        "task_id": qs.get("task_id", [""])[0] or None,
+        "seed": seed,
+    }
 
 
 def _is_valid_origin(origin_header: str | None) -> bool:
@@ -88,7 +126,6 @@ class DashboardHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
         qs = parse_qs(parsed.query)
-        include_dev = qs.get("include_dev", ["0"])[0] in {"1", "true", "yes"}
 
         if path in ("/", "/index.html"):
             fp = _STATIC_DIR / "index.html"
@@ -114,10 +151,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/overview":
+            try:
+                filters = _parse_run_filters(qs)
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
             conn = self._open_ro()
             try:
                 ptable = load_prices(self.server.prices_path)
-                data = build_dashboard_overview(conn, price_table=ptable, include_dev=include_dev)
+                data = build_dashboard_overview(conn, price_table=ptable, **filters)
                 data["prices_note"] = ptable["note"]
                 self._send_json(HTTPStatus.OK, data)
             finally:
@@ -125,22 +167,17 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/runs":
+            try:
+                filters = _parse_run_filters(qs)
+                limit = int(qs.get("limit", ["200"])[0])
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
             conn = self._open_ro()
             try:
                 ptable = load_prices(self.server.prices_path)
-                limit = int(qs.get("limit", ["200"])[0])
-                runs = list_runs(
-                    conn,
-                    source=qs.get("source", [""])[0] or None,
-                    status=qs.get("status", [""])[0] or None,
-                    model=qs.get("model", [""])[0] or None,
-                    include_dev=include_dev,
-                    price_table=ptable,
-                    limit=limit,
-                )
-                self._send_json(HTTPStatus.OK, {"runs": runs, "include_dev": include_dev})
-            except ValueError as exc:
-                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                runs = list_runs(conn, price_table=ptable, limit=limit, **filters)
+                self._send_json(HTTPStatus.OK, {"runs": runs, **filters})
             finally:
                 conn.close()
             return

@@ -9,29 +9,39 @@
     :root { --bg:#0f172a; --card:#1e293b; --line:#334155; --fg:#e2e8f0; --muted:#94a3b8; --accent:#38bdf8; --ok:#22c55e; --warn:#f59e0b; --err:#ef4444; }
     * { box-sizing: border-box; }
     body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: var(--bg); color: var(--fg); line-height: 1.45; }
-    header, main { max-width: 1240px; margin: 0 auto; padding: 16px; }
-    header { display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--line); }
+    header, main { max-width: 1320px; margin: 0 auto; padding: 16px; }
+    header { display: flex; flex-direction: column; gap: 12px; border-bottom: 1px solid var(--line); }
+    .hdr-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 10px; }
     h1 { font-size: 1.25rem; margin: 0; }
     h2 { font-size: 1rem; margin: 0 0 6px; }
     .sub { color: var(--muted); font-size: 0.82rem; margin: 0 0 10px; }
-    .controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; font-size: 0.88rem; }
-    select, button, textarea { background: #0b1220; color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; font: inherit; }
+    .controls { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; font-size: 0.85rem; }
+    .controls label { display: inline-flex; align-items: center; gap: 5px; }
+    select, input, button, textarea { background: #0b1220; color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 9px; font: inherit; }
     button { background: #0284c7; border-color: #0284c7; cursor: pointer; font-weight: 600; }
     button.sec { background: transparent; border-color: var(--line); font-weight: 500; }
-    .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 16px; }
-    .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 14px; margin-bottom: 16px; }
+    .banner-warn { background: rgba(245,158,11,.15); border: 1px solid rgba(245,158,11,.55); color: #fde68a; border-radius: 8px; padding: 10px 14px; margin-bottom: 14px; font-size: 0.88rem; }
+    .empty-box { background: #0b1220; border: 1px dashed var(--line); border-radius: 6px; padding: 18px 12px; text-align: center; color: var(--muted); font-size: 0.88rem; }
+    .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr)); gap: 12px; margin-bottom: 16px; }
+    .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(400px, 1fr)); gap: 14px; margin-bottom: 16px; }
     .card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 14px; margin-bottom: 14px; }
-    .kpi-v { font-size: 1.45rem; font-weight: 700; margin-top: 4px; }
+    .kpi-v { font-size: 1.32rem; font-weight: 700; margin-top: 4px; }
     canvas { max-height: 230px; }
-    table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.84rem; }
     th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
     th { color: var(--muted); font-weight: 600; }
     tr.click:hover { background: #263449; cursor: pointer; }
-    .pill { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 0.76rem; font-weight: 600; background: #334155; }
+    .pill { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 0.75rem; font-weight: 600; background: #334155; }
     .p-ok, .p-completed { background: rgba(34,197,94,.2); color: #86efac; }
     .p-error, .p-failed, .p-lost, .p-timeout { background: rgba(239,68,68,.2); color: #fca5a5; }
-    .p-warn, .p-unverified, .p-max_iterations, .p-denied, .p-running { background: rgba(245,158,11,.2); color: #fcd34d; }
+    .p-warn, .p-unverified, .p-max_iterations, .p-denied, .p-running, .p-unreliable { background: rgba(245,158,11,.2); color: #fcd34d; }
     .p-cache_hit { background: rgba(56,189,248,.2); color: #7dd3fc; }
+    .dur-row { display: flex; align-items: center; gap: 10px; margin: 6px 0 4px; }
+    .dur-track { flex: 1; height: 10px; background: #0b1220; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; }
+    .dur-fill { height: 100%; background: var(--accent); border-radius: 999px; }
+    .dur-fill-unrel { background: var(--warn); }
+    .dur-fill-wait { background: #64748b; }
+    .dur-label { min-width: 115px; font-size: 0.78rem; color: var(--muted); text-align: right; }
     pre { margin: 4px 0 0; padding: 8px; background: #0b1220; border-radius: 6px; overflow-x: auto; font-size: 0.78rem; max-height: 200px; white-space: pre-wrap; word-break: break-word; }
     .indent { padding-left: 24px; }
     .muted { color: var(--muted); }
@@ -39,32 +49,57 @@
 </head>
 <body>
 <header>
-  <div>
+  <div class="hdr-top">
     <h1>Agent Observability</h1>
-    <p id="headerNote" class="sub">Localhost trace store · loading…</p>
+    <p id="headerNote" class="sub" style="margin:0;">Localhost trace store · loading…</p>
   </div>
   <div class="controls">
     <label>Source
-      <select id="fSource"><option value="">all</option><option value="cli-coding-agent">cli-coding-agent</option><option value="invented-lang-bench">invented-lang-bench</option></select>
+      <select id="fSource"><option value="">all</option></select>
     </label>
     <label>Status
-      <select id="fStatus"><option value="">all</option><option value="completed">completed</option><option value="failed">failed</option><option value="error">error</option><option value="max_iterations">max_iterations</option><option value="unverified">unverified</option><option value="timeout">timeout</option><option value="running">running</option></select>
+      <select id="fStatus"><option value="">all</option></select>
+    </label>
+    <label>Model
+      <select id="fModel"><option value="">all</option></select>
+    </label>
+    <label>Condition
+      <select id="fCondition"><option value="">all</option></select>
+    </label>
+    <label>Task ID
+      <select id="fTaskId"><option value="">all</option></select>
+    </label>
+    <label>Seed
+      <select id="fSeed"><option value="">all</option></select>
+    </label>
+    <label>From
+      <input type="date" id="fDateFrom">
+    </label>
+    <label>To
+      <input type="date" id="fDateTo">
     </label>
     <label><input type="checkbox" id="fIncludeDev"> Include dummy / fake / smoke runs</label>
     <button id="btnRefresh" type="button">Refresh</button>
+    <button id="btnResetFilters" type="button" class="sec">Reset</button>
   </div>
 </header>
 <main>
+  <div id="overlapBanner" class="banner-warn" style="display:none;"></div>
   <section id="kpis" class="kpis"></section>
   <section class="grid2">
-    <div class="card"><h2>Step Latency (ms, excl. approval wait &amp; cache)</h2><p id="latSub" class="sub"></p><canvas id="chLatency"></canvas></div>
-    <div class="card"><h2>Billed Tokens (excl. cached calls)</h2><p id="tokSub" class="sub"></p><canvas id="chTokens"></canvas></div>
+    <div class="card"><h2>Step Latency by Type (ms, excl. approval wait &amp; cache)</h2><p id="latSub" class="sub"></p><canvas id="chLatency"></canvas></div>
+    <div class="card"><h2>Latency Over Time (ms p50 / p95)</h2><p id="latTimeSub" class="sub"></p><div id="latTimeEmpty" class="empty-box" style="display:none;"></div><canvas id="chLatencyTime"></canvas></div>
+    <div class="card"><h2>Billed Tokens by Condition (excl. cached calls)</h2><p id="tokSub" class="sub"></p><canvas id="chTokens"></canvas></div>
+    <div class="card"><h2>Billed Tokens per Run (latest chronological runs)</h2><p id="tokRunSub" class="sub"></p><div id="tokRunEmpty" class="empty-box" style="display:none;"></div><canvas id="chTokensRun"></canvas></div>
     <div class="card"><h2>Outcomes by Status</h2><p id="outSub" class="sub"></p><canvas id="chOutcomes"></canvas></div>
-    <div class="card"><h2>Estimated Cost (USD, estimates only)</h2><p id="costSub" class="sub"></p><canvas id="chCost"></canvas></div>
+    <div class="card"><h2>Error Rate by Tool (%)</h2><p id="toolErrSub" class="sub"></p><div id="toolErrEmpty" class="empty-box" style="display:none;"></div><canvas id="chToolErr"></canvas></div>
+    <div class="card"><h2>Estimated Cost by Model (USD, estimates only)</h2><p id="costSub" class="sub"></p><div id="costZeroBox" class="empty-box" style="display:none;"></div><canvas id="chCost"></canvas></div>
   </section>
   <section class="grid2">
-    <div class="card"><h2>Condition / Model Pass Rates</h2><div id="condBox"></div></div>
-    <div class="card"><h2>Problems (Stuck Loops, Slow &amp; Failed Steps)</h2><div id="probBox"></div></div>
+    <div class="card"><h2>Pass Rates by Condition (not pooled)</h2><p class="sub">Pass rate is shown per condition only; never pooled across conditions or models.</p><div id="condBox"></div></div>
+    <div class="card"><h2>Problems (Stuck Loops, Slow Steps, Failed Steps &amp; Max-Iterations)</h2><div id="probBox"></div></div>
+    <div class="card"><h2>Slowest Runs (excl. approval wait)</h2><div id="slowRunsBox"></div></div>
+    <div class="card"><h2>Most Expensive Runs (estimates only)</h2><div id="expRunsBox"></div></div>
   </section>
   <section class="card">
     <h2>Recent Runs (click row for step timeline)</h2>
@@ -100,14 +135,35 @@ function fmtTok(r) {
   if (r.prompt_tokens === null && r.completion_tokens === null && r.total_tokens === null) return "not recorded";
   return `${r.prompt_tokens ?? "?"} / ${r.completion_tokens ?? "?"} (tot ${r.total_tokens ?? "?"})`;
 }
-function pill(status) {
-  const p = el("span", `pill p-${status || "unknown"}`, status === "running" ? "running (stuck/open)" : (status || "unknown"));
-  return p;
+function pill(status, labelOverride) {
+  return el("span", `pill p-${status || "unknown"}`, labelOverride || (status === "running" ? "running (stuck/open)" : (status || "unknown")));
 }
 function renderChart(id, cfg) {
-  if (charts[id]) charts[id].destroy();
+  if (charts[id]) { charts[id].destroy(); delete charts[id]; }
+  const canvas = document.getElementById(id);
+  canvas.style.display = "block";
   if (typeof Chart === "undefined") return;
-  charts[id] = new Chart(document.getElementById(id).getContext("2d"), cfg);
+  charts[id] = new Chart(canvas.getContext("2d"), cfg);
+}
+function showEmptyChart(canvasId, boxId, message) {
+  if (charts[canvasId]) { charts[canvasId].destroy(); delete charts[canvasId]; }
+  document.getElementById(canvasId).style.display = "none";
+  const box = document.getElementById(boxId);
+  box.style.display = "block";
+  box.textContent = message;
+}
+function hideEmptyBox(boxId) {
+  const box = document.getElementById(boxId);
+  box.style.display = "none";
+  box.textContent = "";
+}
+function chartOpts(extra = {}) {
+  return {
+    responsive: true,
+    plugins: { legend: { labels: { color: "#e2e8f0" } } },
+    scales: { x: { ticks: { color: "#e2e8f0" } }, y: { ticks: { color: "#e2e8f0" } } },
+    ...extra
+  };
 }
 async function apiJson(url, opts) {
   const r = await fetch(url, opts);
@@ -135,18 +191,75 @@ function makeTable(headers, rows, onClickRow) {
   return tbl;
 }
 
+function populateSelect(selectId, values) {
+  const sel = document.getElementById(selectId);
+  const prev = sel.value;
+  clear(sel);
+  sel.appendChild(el("option", "", "all")).value = "";
+  (values || []).forEach(v => {
+    const opt = el("option", "", String(v));
+    opt.value = String(v);
+    sel.appendChild(opt);
+  });
+  if ([...sel.options].some(o => o.value === prev)) sel.value = prev;
+}
+
+function currentFilterParams() {
+  const p = new URLSearchParams();
+  p.set("include_dev", document.getElementById("fIncludeDev").checked ? "1" : "0");
+  const pairs = [
+    ["source", "fSource"],
+    ["status", "fStatus"],
+    ["model", "fModel"],
+    ["condition", "fCondition"],
+    ["task_id", "fTaskId"],
+    ["seed", "fSeed"],
+    ["date_from", "fDateFrom"],
+    ["date_to", "fDateTo"],
+  ];
+  pairs.forEach(([k, id]) => {
+    const v = document.getElementById(id).value.trim();
+    if (v !== "") p.set(k, v);
+  });
+  return p.toString();
+}
+
 function renderOverview(ov) {
-  const s = ov.stats.overall, ch = ov.charts, lat = ov.latency;
+  const avail = ov.available_filters || {};
+  populateSelect("fSource", avail.sources);
+  populateSelect("fStatus", avail.statuses);
+  populateSelect("fModel", avail.models);
+  populateSelect("fCondition", avail.conditions);
+  populateSelect("fTaskId", avail.task_ids);
+  populateSelect("fSeed", avail.seeds);
+
+  const s = ov.stats.overall, ch = ov.charts, lat = ov.latency, ovl = ov.overlap || {};
   document.getElementById("headerNote").textContent = `${ov.prices_note} (Scope: ${ov.include_dev ? "all runs incl. dummy/fake/smoke" : "real runs only"})`;
+
+  const banner = document.getElementById("overlapBanner");
+  if (ovl.latency_unreliable) {
+    banner.style.display = "block";
+    const relTxt = lat.reliable_count > 0 ? ` Serial-only comparison (n=${lat.reliable_count}): p50=${lat.reliable_p50_ms} ms, p95=${lat.reliable_p95_ms} ms.` : "";
+    banner.textContent = `Concurrent Ollama overlap detected on local endpoint: ${ovl.unreliable_runs_n} run(s) / ${ovl.unreliable_steps_n} step(s) overlapped in active intervals — those latencies are marked unreliable.${relTxt}`;
+  } else {
+    banner.style.display = "none";
+    banner.textContent = "";
+  }
+
   const kpiBox = document.getElementById("kpis");
   clear(kpiBox);
-  const passStr = s.scored_runs ? `${s.passed_runs}/${s.scored_runs} (${(s.pass_rate * 100).toFixed(1)}%)` : "N/A";
+  const costKpi = ch.cost_by_model && ch.cost_by_model.all_zero
+    ? `all $0 (n=${ch.cost_n}, local)`
+    : `$${s.estimated_cost_usd.toFixed(4)} (n=${ch.cost_n}, unpriced=${ch.unpriced_n})`;
+  const latKpi = lat.count
+    ? `${lat.p50_ms} / ${lat.p95_ms} ms (n=${lat.count}${ovl.latency_unreliable ? ", unreliable" : ""})`
+    : "not recorded (n=0)";
   [
     ["Runs (n)", s.total_runs],
-    ["Scored Pass Rate", `${passStr} (excl=${s.excluded_runs})`],
     ["Billed Tokens", `${s.total_tokens.toLocaleString()} (n=${ch.tokens_n}, cached excl=${ch.cached_excluded_calls})`],
-    ["Step Latency p50 / p95", lat.count ? `${lat.p50_ms} / ${lat.p95_ms} ms (n=${lat.count})` : "not recorded (n=0)"],
-    ["Estimated Cost", `$${s.estimated_cost_usd.toFixed(4)} (n=${ch.cost_n}, unpriced=${ch.unpriced_n})`]
+    ["Step Latency p50 / p95", latKpi],
+    ["Estimated Cost", costKpi],
+    ["Max-Iterations Runs", `${ov.detectors.max_iterations_n || 0} (stuck loops=${ov.detectors.stuck_loops.length})`]
   ].forEach(([lbl, val]) => {
     const c = el("div", "card");
     c.appendChild(el("div", "sub", lbl));
@@ -154,7 +267,7 @@ function renderOverview(ov) {
     kpiBox.appendChild(c);
   });
 
-  document.getElementById("latSub").textContent = `Sample size n = ${ch.latency_n} steps (iterations, cached LLM & python approval-wait excluded)`;
+  document.getElementById("latSub").textContent = `Sample size n = ${ch.latency_n} steps (iterations, cached LLM & approval-wait excluded${ovl.latency_unreliable ? `; ${ovl.unreliable_steps_n} unreliable due to Ollama overlap` : ""})`;
   const latTypes = Object.entries(lat.by_step_type || {});
   renderChart("chLatency", {
     type: "bar",
@@ -165,8 +278,27 @@ function renderOverview(ov) {
         { label: `p95 ms (n=${ch.latency_n})`, data: latTypes.map(([, v]) => v.p95_ms), backgroundColor: "#f59e0b" }
       ]
     },
-    options: { responsive: true, plugins: { legend: { labels: { color: "#e2e8f0" } } }, scales: { x: { ticks: { color: "#e2e8f0" } }, y: { ticks: { color: "#e2e8f0" } } } }
+    options: chartOpts()
   });
+
+  const lt = ch.latency_over_time || { total_n: 0, bucket_sec: 300, unreliable_n: 0, points: [] };
+  document.getElementById("latTimeSub").textContent = `Sample size n = ${lt.total_n} steps · ${Math.round(lt.bucket_sec / 60)}m buckets${lt.unreliable_n ? ` · ${lt.unreliable_n} unreliable` : ""}`;
+  if (lt.points.length) {
+    hideEmptyBox("latTimeEmpty");
+    renderChart("chLatencyTime", {
+      type: "line",
+      data: {
+        labels: lt.points.map(p => `${p.label} (n=${p.n}${p.unreliable_n ? "*" : ""})`),
+        datasets: [
+          { label: `p50 ms (n=${lt.total_n})`, data: lt.points.map(p => p.p50_ms), borderColor: "#38bdf8", backgroundColor: "#38bdf8", tension: 0.2 },
+          { label: `p95 ms (n=${lt.total_n})`, data: lt.points.map(p => p.p95_ms), borderColor: "#f59e0b", backgroundColor: "#f59e0b", tension: 0.2 }
+        ]
+      },
+      options: chartOpts()
+    });
+  } else {
+    showEmptyChart("chLatencyTime", "latTimeEmpty", `No timed non-cached steps (n = 0).`);
+  }
 
   document.getElementById("tokSub").textContent = `Sample size n = ${ch.tokens_n} billed runs (cached calls excluded=${ch.cached_excluded_calls}, not recorded=${ch.unrecorded_n})`;
   const tokSrc = Object.entries(ov.stats.by_condition || {});
@@ -179,8 +311,27 @@ function renderOverview(ov) {
         { label: `Completion tok (n=${ch.tokens_n})`, data: tokSrc.map(([, v]) => v.completion_tokens), backgroundColor: "#a78bfa" }
       ]
     },
-    options: { responsive: true, plugins: { legend: { labels: { color: "#e2e8f0" } } }, scales: { x: { ticks: { color: "#e2e8f0" } }, y: { ticks: { color: "#e2e8f0" } } } }
+    options: chartOpts()
   });
+
+  const tpr = ch.tokens_per_run || { total_n: 0, shown_n: 0, cached_excluded_runs: 0, points: [] };
+  document.getElementById("tokRunSub").textContent = `Sample size n = ${tpr.total_n} billed runs (showing latest ${tpr.shown_n}; ${tpr.cached_excluded_runs} cached-only excluded)`;
+  if (tpr.points.length) {
+    hideEmptyBox("tokRunEmpty");
+    renderChart("chTokensRun", {
+      type: "bar",
+      data: {
+        labels: tpr.points.map(p => p.label),
+        datasets: [
+          { label: `Prompt tok (n=${tpr.total_n})`, data: tpr.points.map(p => p.prompt_tokens), backgroundColor: "#38bdf8" },
+          { label: `Completion tok (n=${tpr.total_n})`, data: tpr.points.map(p => p.completion_tokens), backgroundColor: "#a78bfa" }
+        ]
+      },
+      options: chartOpts({ scales: { x: { stacked: true, ticks: { color: "#e2e8f0", maxTicksLimit: 12 } }, y: { stacked: true, ticks: { color: "#e2e8f0" } } } })
+    });
+  } else {
+    showEmptyChart("chTokensRun", "tokRunEmpty", `No billed runs with recorded tokens (n = 0).`);
+  }
 
   document.getElementById("outSub").textContent = `Sample size n = ${ch.outcomes_n} runs`;
   const outEnt = Object.entries(ov.outcomes || {});
@@ -190,35 +341,104 @@ function renderOverview(ov) {
       labels: outEnt.map(([k, v]) => `${k} (n=${v})`),
       datasets: [{ label: `Runs (total n=${ch.outcomes_n})`, data: outEnt.map(([, v]) => v), backgroundColor: "#22c55e" }]
     },
-    options: { responsive: true, plugins: { legend: { labels: { color: "#e2e8f0" } } }, scales: { x: { ticks: { color: "#e2e8f0" } }, y: { ticks: { color: "#e2e8f0" } } } }
+    options: chartOpts()
   });
 
-  document.getElementById("costSub").textContent = `Sample size n = ${ch.cost_n} priced runs (cached=0 tok, unpriced=${ch.unpriced_n}, not recorded=${ch.unrecorded_n}) · estimates only`;
-  const modEnt = Object.entries(ov.stats.by_model || {});
-  renderChart("chCost", {
-    type: "bar",
-    data: {
-      labels: modEnt.map(([k, v]) => `${k} (n=${v.priced_runs_n})`),
-      datasets: [{ label: `Estimated USD (n=${ch.cost_n})`, data: modEnt.map(([, v]) => v.estimated_cost_usd), backgroundColor: "#f59e0b" }]
-    },
-    options: { responsive: true, plugins: { legend: { labels: { color: "#e2e8f0" } } }, scales: { x: { ticks: { color: "#e2e8f0" } }, y: { ticks: { color: "#e2e8f0" } } } }
-  });
+  const te = ch.error_rate_by_tool || { total_n: 0, total_errors: 0, tools: [] };
+  document.getElementById("toolErrSub").textContent = `Sample size n = ${te.total_n} tool calls (${te.total_errors} failed/error/timeout/denied)`;
+  if (te.tools.length) {
+    hideEmptyBox("toolErrEmpty");
+    renderChart("chToolErr", {
+      type: "bar",
+      data: {
+        labels: te.tools.map(x => `${x.tool} (${x.error_calls}/${x.total_calls})`),
+        datasets: [{ label: `Error rate % (n=${te.total_n})`, data: te.tools.map(x => x.error_rate_pct), backgroundColor: "#ef4444" }]
+      },
+      options: chartOpts({ scales: { x: { ticks: { color: "#e2e8f0" } }, y: { beginAtZero: true, max: 100, ticks: { color: "#e2e8f0" } } } })
+    });
+  } else {
+    showEmptyChart("chToolErr", "toolErrEmpty", `No tool steps in filtered scope (n = 0).`);
+  }
+
+  const cbm = ch.cost_by_model || { n: ch.cost_n, unpriced_n: ch.unpriced_n, total_cost_usd: 0, all_zero: false, models: [] };
+  document.getElementById("costSub").textContent = `Sample size n = ${cbm.n} priced runs (cached=0 tok, unpriced=${cbm.unpriced_n}, not recorded=${ch.unrecorded_n}) · estimates only`;
+  if (cbm.all_zero) {
+    const modelSummary = cbm.models.map(m => `${m.model} (n=${m.priced_runs_n})`).join(", ");
+    showEmptyChart("chCost", "costZeroBox", `All $0 — every priced run in scope used $0.00 local/free rates (n = ${cbm.n}: ${modelSummary}). Edit prices.json below to test non-zero rates.`);
+  } else if (cbm.n === 0) {
+    showEmptyChart("chCost", "costZeroBox", `No priced runs in scope (n = 0; unpriced=${cbm.unpriced_n}, not recorded=${ch.unrecorded_n}).`);
+  } else {
+    hideEmptyBox("costZeroBox");
+    renderChart("chCost", {
+      type: "bar",
+      data: {
+        labels: cbm.models.map(m => `${m.model} (n=${m.priced_runs_n})`),
+        datasets: [{ label: `Estimated USD (n=${cbm.n})`, data: cbm.models.map(m => m.estimated_cost_usd), backgroundColor: "#f59e0b" }]
+      },
+      options: chartOpts()
+    });
+  }
 
   const condBox = document.getElementById("condBox");
   clear(condBox);
   condBox.appendChild(makeTable(["Condition", "Runs", "Pass Rate (n)", "Billed Tok", "Est. Cost"], Object.entries(ov.stats.by_condition || {}).map(([k, v]) => ({
-    cells: [k, v.total_runs, v.scored_runs ? `${v.passed_runs}/${v.scored_runs} (${(v.pass_rate * 100).toFixed(1)}%)` : "N/A", v.token_runs_n ? v.total_tokens.toLocaleString() : "not recorded", `$${v.estimated_cost_usd.toFixed(4)}`]
+    cells: [
+      k,
+      v.total_runs,
+      v.scored_runs ? `${v.passed_runs}/${v.scored_runs} (${(v.pass_rate * 100).toFixed(1)}%)` : "N/A",
+      v.token_runs_n ? v.total_tokens.toLocaleString() : "not recorded",
+      `$${v.estimated_cost_usd.toFixed(4)}`
+    ]
   }))));
 
   const probBox = document.getElementById("probBox");
   clear(probBox);
   const d = ov.detectors;
-  probBox.appendChild(el("div", "sub", `Stuck loops: ${d.stuck_loops.length} | Slow steps (>=10s, no wait): ${d.slow_steps.length} | Failed/lost steps: ${d.failed_steps.length}`));
+  probBox.appendChild(el("div", "sub", `Max-iterations: ${d.max_iterations_n || 0} | Stuck loops: ${d.stuck_loops.length} | Slow steps (>=10s, no wait): ${d.slow_steps.length} | Failed/lost steps: ${d.failed_steps.length}`));
   const probRows = [];
-  d.stuck_loops.forEach(x => probRows.push({ raw: x.run_id, cells: ["stuck_loop", `${x.name} x${x.count} (seq ${x.first_seq}-${x.last_seq})`, x.run_id.slice(0, 12)] }));
-  d.slow_steps.slice(0, 8).forEach(x => probRows.push({ raw: x.run_id, cells: ["slow_step", `${x.name} (${(x.duration_ms / 1000).toFixed(1)}s)`, x.run_id.slice(0, 12)] }));
+  (d.max_iterations || []).slice(0, 8).forEach(x => probRows.push({ raw: x.run_id, cells: ["max_iterations", `${x.name.slice(0, 50)} (${x.iterations ?? "?"} iters)`, x.run_id.slice(0, 12)] }));
+  d.stuck_loops.slice(0, 8).forEach(x => probRows.push({ raw: x.run_id, cells: ["stuck_loop", `${x.name} x${x.count} (seq ${x.first_seq}-${x.last_seq})`, x.run_id.slice(0, 12)] }));
+  d.slow_steps.slice(0, 8).forEach(x => probRows.push({ raw: x.run_id, cells: ["slow_step", `${x.name} (${(x.duration_ms / 1000).toFixed(1)}s${x.latency_unreliable ? ", unreliable" : ""})`, x.run_id.slice(0, 12)] }));
   d.failed_steps.slice(0, 8).forEach(x => probRows.push({ raw: x.run_id, cells: [x.status, `${x.name}: ${x.error || ""}`.slice(0, 80), x.run_id.slice(0, 12)] }));
   probBox.appendChild(probRows.length ? makeTable(["Problem", "Detail", "Run"], probRows, rid => loadDetail(rid)) : el("div", "muted", "No problems detected."));
+
+  const slowRunsBox = document.getElementById("slowRunsBox");
+  clear(slowRunsBox);
+  const sr = (ov.tables && ov.tables.slowest_runs) || [];
+  slowRunsBox.appendChild(sr.length ? makeTable(
+    ["Name", "Condition", "Status", "Eff. Duration", "Reliability"],
+    sr.map(r => ({
+      raw: r.run_id,
+      cells: [
+        (r.name || r.run_id).slice(0, 42),
+        r.condition,
+        pill(r.status),
+        r.excluded_wait_ms > 0 ? `${fmtMs(r.duration_ms)} (-${(r.excluded_wait_ms / 1000).toFixed(1)}s wait)` : fmtMs(r.duration_ms),
+        r.latency_unreliable ? pill("unreliable", "unreliable") : "ok"
+      ]
+    })),
+    rid => loadDetail(rid)
+  ) : el("div", "muted", "No timed runs in scope."));
+
+  const expRunsBox = document.getElementById("expRunsBox");
+  clear(expRunsBox);
+  const er = (ov.tables && ov.tables.most_expensive_runs) || [];
+  if (ov.tables && ov.tables.all_zero_cost) {
+    expRunsBox.appendChild(el("div", "sub", `All $0 across n = ${ch.cost_n} priced runs (showing highest-token local runs for visibility).`));
+  }
+  expRunsBox.appendChild(er.length ? makeTable(
+    ["Name", "Model", "Tokens", "Est. Cost"],
+    er.map(r => ({
+      raw: r.run_id,
+      cells: [
+        (r.name || r.run_id).slice(0, 42),
+        r.model || "not recorded",
+        r.total_tokens !== null && r.total_tokens !== undefined ? r.total_tokens.toLocaleString() : "not recorded",
+        r.cost_label
+      ]
+    })),
+    rid => loadDetail(rid)
+  ) : el("div", "muted", "No priced runs in scope."));
 }
 
 function renderRuns(data) {
@@ -226,12 +446,23 @@ function renderRuns(data) {
   clear(box);
   box.appendChild(makeTable(["Source", "Name / Task", "Condition", "Model", "Status", "Duration", "Billed Tokens (in/out)", "Est. Cost", "Flags"], data.runs.map(r => {
     const flags = [];
+    if (r.latency_unreliable) flags.push("unreliable_lat");
     if (r.dropped_events > 0) flags.push(`dropped:${r.dropped_events}`);
     if (r.cached_calls > 0) flags.push(`cached:${r.cached_calls}`);
     if (r.eval_pass !== null) flags.push(r.eval_pass >= 0.5 ? "PASS" : `FAIL(${r.eval_label || ""})`);
     return {
       raw: r.id,
-      cells: [r.source, r.name.slice(0, 60), r.condition, r.model || "not recorded", pill(r.status), fmtMs(r.duration_ms), fmtTok(r), r.cost.label, flags.join(" ") || "-"]
+      cells: [
+        r.source,
+        r.name.slice(0, 60),
+        r.condition,
+        r.model || "not recorded",
+        pill(r.status),
+        r.latency_unreliable ? `${fmtMs(r.duration_ms)} [unreliable]` : fmtMs(r.duration_ms),
+        fmtTok(r),
+        r.cost.label,
+        flags.join(" ") || "-"
+      ]
     };
   }), rid => loadDetail(rid)));
 }
@@ -242,18 +473,47 @@ async function loadDetail(runId) {
   card.style.display = "block";
   const r = d.run;
   document.getElementById("detailTitle").textContent = `${r.source}: ${r.name}`;
-  document.getElementById("detailSub").textContent = `id=${r.id} | status=${r.status} | model=${r.model || "?"} | dur=${fmtMs(r.duration_ms)} | tokens=${fmtTok(r)} | cost=${r.cost.label} | dropped=${r.dropped_events}`;
+  document.getElementById("detailSub").textContent =
+    `id=${r.id} | status=${r.status} | model=${r.model || "?"} | dur=${fmtMs(r.duration_ms)}`
+    + `${r.latency_unreliable ? " [unreliable: Ollama overlap]" : ""}`
+    + ` | tokens=${fmtTok(r)} | cost=${r.cost.label} | dropped=${r.dropped_events}`;
   const body = document.getElementById("detailBody");
   clear(body);
   if (r.error) body.appendChild(el("pre", "", `Run Error: ${r.error}`));
+
+  const durs = d.steps.map(x => x.duration_ms).filter(v => v !== null && v !== undefined).map(Number);
+  const maxDur = durs.length ? Math.max(...durs) : 0;
+
   d.steps.forEach(s => {
     const wrap = el("div", s.parent_step_id ? "card indent" : "card");
     const hdr = el("div");
     hdr.appendChild(el("strong", "", `#${s.seq} [${s.step_type}] ${s.name} `));
     hdr.appendChild(pill(s.status));
+    if (s.latency_unreliable) {
+      hdr.appendChild(document.createTextNode(" "));
+      hdr.appendChild(pill("unreliable", "unreliable latency"));
+    }
     const tStr = (s.prompt_tokens === null && s.completion_tokens === null) ? "not recorded" : `${s.prompt_tokens ?? "?"}/${s.completion_tokens ?? "?"}${s.cache_hit ? " (cached)" : ""}`;
-    hdr.appendChild(el("span", "muted", ` · dur=${fmtMs(s.duration_ms)} · tok=${tStr}${s.meta && s.meta.includes_approval_wait ? " · includes approval wait" : ""}`));
+    hdr.appendChild(el("span", "muted", ` · tok=${tStr}${s.meta && s.meta.includes_approval_wait ? " · includes approval wait" : ""}`));
     wrap.appendChild(hdr);
+
+    const barRow = el("div", "dur-row");
+    if (s.duration_ms === null || s.duration_ms === undefined) {
+      barRow.appendChild(el("span", "muted", "Duration: not recorded"));
+    } else {
+      const track = el("div", "dur-track");
+      const fillCls = s.latency_unreliable
+        ? "dur-fill dur-fill-unrel"
+        : (s.meta && s.meta.includes_approval_wait ? "dur-fill dur-fill-wait" : "dur-fill");
+      const fill = el("div", fillCls);
+      const pct = maxDur > 0 ? Math.max(2, Math.round((Number(s.duration_ms) / maxDur) * 100)) : 0;
+      fill.style.width = `${pct}%`;
+      track.appendChild(fill);
+      barRow.appendChild(track);
+      barRow.appendChild(el("span", "dur-label", fmtMs(s.duration_ms)));
+    }
+    wrap.appendChild(barRow);
+
     if (s.error) wrap.appendChild(el("pre", "", `error: ${s.error}`));
     if (s.input_json !== null) wrap.appendChild(el("pre", "", `in: ${s.input_json}`));
     if (s.output_json !== null) wrap.appendChild(el("pre", "", `out: ${s.output_json}`));
@@ -263,12 +523,10 @@ async function loadDetail(runId) {
 }
 
 async function refreshAll() {
-  const src = encodeURIComponent(document.getElementById("fSource").value);
-  const st = encodeURIComponent(document.getElementById("fStatus").value);
-  const dev = document.getElementById("fIncludeDev").checked ? "1" : "0";
+  const qs = currentFilterParams();
   const [ov, runs, prices] = await Promise.all([
-    apiJson(`/api/overview?include_dev=${dev}`),
-    apiJson(`/api/runs?source=${src}&status=${st}&include_dev=${dev}`),
+    apiJson(`/api/overview?${qs}`),
+    apiJson(`/api/runs?${qs}`),
     apiJson("/api/prices")
   ]);
   renderOverview(ov);
@@ -276,10 +534,23 @@ async function refreshAll() {
   document.getElementById("pricesJson").value = JSON.stringify(prices, null, 2);
 }
 
-document.getElementById("btnRefresh").addEventListener("click", refreshAll);
-document.getElementById("fSource").addEventListener("change", refreshAll);
-document.getElementById("fStatus").addEventListener("change", refreshAll);
-document.getElementById("fIncludeDev").addEventListener("change", refreshAll);
+["fSource", "fStatus", "fModel", "fCondition", "fTaskId", "fSeed", "fDateFrom", "fDateTo", "fIncludeDev"].forEach(id => {
+  document.getElementById(id).addEventListener("change", () => refreshAll().catch(e => {
+    document.getElementById("headerNote").textContent = `Error: ${e.message}`;
+  }));
+});
+document.getElementById("btnRefresh").addEventListener("click", () => refreshAll().catch(e => {
+  document.getElementById("headerNote").textContent = `Error: ${e.message}`;
+}));
+document.getElementById("btnResetFilters").addEventListener("click", () => {
+  ["fSource", "fStatus", "fModel", "fCondition", "fTaskId", "fSeed", "fDateFrom", "fDateTo"].forEach(id => {
+    document.getElementById(id).value = "";
+  });
+  document.getElementById("fIncludeDev").checked = false;
+  refreshAll().catch(e => {
+    document.getElementById("headerNote").textContent = `Error: ${e.message}`;
+  });
+});
 document.getElementById("btnSavePrices").addEventListener("click", async () => {
   const msg = document.getElementById("pricesMsg");
   try {
