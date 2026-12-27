@@ -2,9 +2,24 @@
 
 A $0, localhost-only tracing SDK, fail-safe SQLite (`WAL`) event store, JSONL log importer, failure detectors, and Chart.js web dashboard built to observe **Project 1** (`cli-coding-agent`) and **Project 2** (`invented-lang-bench`).
 
+## Measured Improvement
+
+- Inspecting `invented-lang-bench` `v1` traces (`easy_spec`) showed that `42/42` `no_code_found` replies lacked triple-backtick code fences (` ``` `), motivating Project 2's explicit formatting instructions (`v2 prompt`, `bench-freeze-v2`).
+- In a serial 25-trial before/after comparison across `5` affected `easy_spec` tasks (`t02_count_in_range`, `t04_collatz_steps`, `t05_is_palindrome`, `t06_find_seq`, `t08_row_pos_sums`; `5` trials each, from local Project 2 control logs that are not published):
+  - `no_code_found`: **`23/25` -> `0/25`**
+  - Passes: **`0/25` -> `10/25`**
+  - **All `10` new passes came from `2` of the `5` tasks** (`t04_collatz_steps` `5/5` and `t05_is_palindrome` `5/5`; the other `3` tasks remained `0/5`).
+
 ## Quick One-Line Setup per Project
 
-Requires **Python 3.10+** (tested on `3.13.9`; macOS Apple CLT `/usr/bin/python3` 3.9 is not supported). Project 3's storage, importer, detectors, and dashboard server use the Python standard library only (`httpx` is used only for the SDK HTTP wrapper and tests). Assumes all three repos are cloned side by side and Project 1/2 `.venv` + `.env` setups from their own READMEs are done:
+Requires **Python 3.10+** (tested on `3.13.9`; macOS Apple CLT `/usr/bin/python3` 3.9 is not supported). Project 3's storage, importer, detectors, and dashboard server use the Python standard library only (`httpx` is used only for the SDK HTTP wrapper and tests). Clone all three repos side by side *(note: `agent-observability` is currently private)*, and complete the `.venv` and `.env` setup from Project 1 and Project 2's own READMEs:
+
+```bash
+git clone https://github.com/kpunia306/cli-coding-agent.git
+git clone https://github.com/kpunia306/invented-lang-bench.git
+git clone https://github.com/kpunia306/agent-observability.git
+cd agent-observability
+```
 
 - **Project 3 (`agent-observability` dashboard & importer, Python 3.10+ stdlib only):**
   ```bash
@@ -29,6 +44,8 @@ Requires **Python 3.10+** (tested on `3.13.9`; macOS Apple CLT `/usr/bin/python3
 
 Across `n = 931` non-smoke, non-dummy runs (`26` `cli-coding-agent` + `905` `invented-lang-bench` `v1`/Python runs; excluding dummy/fake/smoke test runs by default), costs are computed dynamically as **estimates** from editable `prices.json` (`USD per 1M tokens`).
 
+> **Note on reproducibility:** The `26` `cli-coding-agent` runs shown in the agent screenshots (`docs/dashboard_overview.png`, `docs/dashboard_cli_agent.png`, `docs/dashboard_timeline_cli_stuck.png`) come from local Project 1 logs (`logs/*.jsonl`) that are gitignored and not published, so readers cannot reproduce those views or numbers from the public repositories (only Project 2's `runs/phase5/` and `runs/phase5_v2/` logs are published).
+
 ### Overview: KPIs, Overlap Banner, Charts & Unpooled Pass Rates
 ![Overview dashboard showing 931 runs, overlap warning, charts with n, and unpooled pass rates](docs/dashboard_overview.png)
 
@@ -41,7 +58,7 @@ Across `n = 931` non-smoke, non-dummy runs (`26` `cli-coding-agent` + `905` `inv
 
 ## Three Findings From Real Traces (with `n` and `run_id`s)
 
-No latency conclusions are drawn from the **`816`** concurrent `invented-lang-bench` `v1` Phase 5 runs flagged by [`detect_ollama_overlaps`](agent_obs/insights.py).
+Findings 1–2 below (like the `cli-coding-agent` dashboard screenshots) come from local Project 1 logs that are not published, so readers cannot reproduce them without generating new local traces. No latency conclusions are drawn from the **`816`** concurrent `invented-lang-bench` `v1` Phase 5 runs flagged by [`detect_ollama_overlaps`](agent_obs/insights.py).
 
 1. **`edit_file` mismatch failures (`14/48`, `29.17%`) and repeated-failure stuck loops (`n = 2`) in `cli-coding-agent` (`n = 26` runs, `0` overlapped):**
    - Across `199` tool calls in `26` `cli-coding-agent` runs, `14/48` `edit_file` calls failed across **`8` runs**: `imp_71e220000537c909ddf5cb62ef40`, `imp_f7f23a2ad5df045f693089fd3e10`, `imp_9a9ee2601a174f203de067f43ef1`, `imp_e21ae9db477e388cbdaa8647f593`, `imp_197a8fff7d00bf41005b915cab8c`, `imp_434d608e4ae48b99d42c7d026cf4`, `imp_d376ee5a3ea7eeb943fe58f53b3e`, and `imp_bb2f19a4964807e6c6b3e0aaeca0`.
@@ -70,7 +87,7 @@ No latency conclusions are drawn from the **`816`** concurrent `invented-lang-be
 ## Next Steps
 
 1. Distinguish `run_command` unit-test commands (`meta_json.is_test_cmd`) from failed/blocked shell commands so "Error Rate by Tool" separates failing tests from agent tool errors.
-2. Import or trace Project 2's serial `v2 prompt` runs (`runs/phase5_v2/`, `0` Ollama overlaps) with an explicit `prompt_version` filter tag to analyze clean step latencies without mixing `v1` and `v2`.
+2. Add an explicit `prompt_version` filter tag so Project 2's `v1` runs and serial `v2 prompt` runs (`runs/phase5_v2/`, currently imported separately into `obs_v2.db` with `0` Ollama overlaps) can live in one SQLite database without mixing prompt versions.
 3. Add SSE `stream=True` response capture, CSV/JSON export, and `step_latency` histogram / alert thresholds.
 
 ## Tests & Overhead Verification
