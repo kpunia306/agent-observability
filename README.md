@@ -5,14 +5,14 @@ A $0, localhost-only tracing SDK, fail-safe SQLite (`WAL`) event store, JSONL lo
 ## Measured Improvement
 
 - Inspecting `invented-lang-bench` `v1` traces (`easy_spec`) showed that `42/42` `no_code_found` replies lacked triple-backtick code fences (` ``` `), motivating Project 2's explicit formatting instructions (`v2 prompt`, `bench-freeze-v2`).
-- In a serial 25-trial before/after comparison across `5` affected `easy_spec` tasks (`t02_count_in_range`, `t04_collatz_steps`, `t05_is_palindrome`, `t06_find_seq`, `t08_row_pos_sums`; `5` trials each, from local Project 2 control logs that are not published):
+- In a serial 25-trial before/after comparison across `5` affected `easy_spec` tasks (`t02_count_in_range`, `t04_collatz_steps`, `t05_is_palindrome`, `t06_find_seq`, `t08_row_pos_sums`; `5` trials each, saved in `invented-lang-bench` at `runs/phase7_before/easy_spec.jsonl` and `runs/phase7_after/easy_spec.jsonl`):
   - `no_code_found`: **`23/25` -> `0/25`**
   - Passes: **`0/25` -> `10/25`**
   - **All `10` new passes came from `2` of the `5` tasks** (`t04_collatz_steps` `5/5` and `t05_is_palindrome` `5/5`; the other `3` tasks remained `0/5`).
 
 ## Quick One-Line Setup per Project
 
-Requires **Python 3.10+** (tested on `3.13.9`; macOS Apple CLT `/usr/bin/python3` 3.9 is not supported). Project 3's storage, importer, detectors, and dashboard server use the Python standard library only (`httpx` is used only for the SDK HTTP wrapper and tests). Clone all three repos side by side *(note: `agent-observability` is currently private)*, and complete the `.venv` and `.env` setup from Project 1 and Project 2's own READMEs:
+Requires **Python 3.10+** (tested on `3.13.9`; macOS Apple CLT `/usr/bin/python3` 3.9 is not supported). Project 3's storage, importer, detectors, and dashboard server use the Python standard library only (`httpx` is used only for the SDK HTTP wrapper and tests). Clone all three repos side by side, and complete the `.venv` and `.env` setup from Project 1 and Project 2's own READMEs:
 
 ```bash
 git clone https://github.com/kpunia306/cli-coding-agent.git
@@ -44,7 +44,7 @@ cd agent-observability
 
 Across `n = 931` non-smoke, non-dummy runs (`26` `cli-coding-agent` + `905` `invented-lang-bench` `v1`/Python runs; excluding dummy/fake/smoke test runs by default), costs are computed dynamically as **estimates** from editable `prices.json` (`USD per 1M tokens`).
 
-> **Note on reproducibility:** The `26` `cli-coding-agent` runs shown in the agent screenshots (`docs/dashboard_overview.png`, `docs/dashboard_cli_agent.png`, `docs/dashboard_timeline_cli_stuck.png`) come from local Project 1 logs (`logs/*.jsonl`) that are gitignored and not published, so readers cannot reproduce those views or numbers from the public repositories (only Project 2's `runs/phase5/` and `runs/phase5_v2/` logs are published).
+> **Note on reproducibility:** The `26` `cli-coding-agent` runs shown in the agent screenshots (`docs/dashboard_overview.png`, `docs/dashboard_cli_agent.png`, `docs/dashboard_timeline_cli_stuck.png`) come from local Project 1 logs (`logs/*.jsonl`) that are gitignored and not published, so readers cannot reproduce those views or numbers from the public repositories (only Project 2's `runs/phase5/`, `runs/phase5_v2/`, `runs/phase7_before/`, and `runs/phase7_after/` logs are published).
 
 ### Overview: KPIs, Overlap Banner, Charts & Unpooled Pass Rates
 ![Overview dashboard showing 931 runs, overlap warning, charts with n, and unpooled pass rates](docs/dashboard_overview.png)
