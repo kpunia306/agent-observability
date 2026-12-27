@@ -4,23 +4,23 @@ A $0, localhost-only tracing SDK, fail-safe SQLite (`WAL`) event store, JSONL lo
 
 ## Quick One-Line Setup per Project
 
-Requires **Python 3.10+** (tested on `3.13.9`; macOS Apple CLT `/usr/bin/python3` 3.9 is not supported). Project 3's storage, importer, detectors, and dashboard server use the Python standard library only (`httpx` is used only for the SDK HTTP wrapper and tests).
+Requires **Python 3.10+** (tested on `3.13.9`; macOS Apple CLT `/usr/bin/python3` 3.9 is not supported). Project 3's storage, importer, detectors, and dashboard server use the Python standard library only (`httpx` is used only for the SDK HTTP wrapper and tests). Assumes all three repos are cloned side by side and Project 1/2 `.venv` + `.env` setups from their own READMEs are done:
 
 - **Project 3 (`agent-observability` dashboard & importer, Python 3.10+ stdlib only):**
   ```bash
   python3 -m agent_obs.server --db obs.db --port 8765
   ```
-  Import existing Project 1 / Project 2 JSONL logs into SQLite:
+  Import committed Project 2 JSONL logs into SQLite (`v1` into `obs.db`, `v2` into `obs_v2.db`; Project 1 `logs/` are gitignored until generated locally):
   ```bash
-  python3 -m agent_obs.importer --db obs.db ../cli-coding-agent/logs/eval_after_nudge.jsonl ../invented-lang-bench/runs/phase5/*.jsonl
+  python3 -m agent_obs.importer --db obs.db ../invented-lang-bench/runs/phase5/*.jsonl && python3 -m agent_obs.importer --db obs_v2.db ../invented-lang-bench/runs/phase5_v2/*.jsonl
   ```
-- **Project 1 (`cli-coding-agent`, `feat/observability` branch):**
+- **Project 1 (`cli-coding-agent`, `main` branch; with Ollama running):**
   ```bash
-  PYTHONPATH=../agent-observability OBS_DB_PATH=../agent-observability/obs.db ../cli-coding-agent/.venv/bin/python -u ../cli-coding-agent/agent.py "Fix bug" --workspace /path/to/repo
+  mkdir -p /tmp/try_obs && (cd ../cli-coding-agent && PYTHONPATH=../agent-observability OBS_DB_PATH=../agent-observability/obs.db .venv/bin/python -u agent.py "List the files in this directory." --workspace /tmp/try_obs)
   ```
-- **Project 2 (`invented-lang-bench`, `feat/observability` branch):**
+- **Project 2 (`invented-lang-bench`, `main` branch; with Ollama running):**
   ```bash
-  PYTHONPATH=../agent-observability OBS_DB_PATH=../agent-observability/obs.db ../cli-coding-agent/.venv/bin/python -u ../invented-lang-bench/run_phase5.py --conditions easy_spec --seeds 0 --no-cache
+  (cd ../invented-lang-bench && PYTHONPATH=../agent-observability OBS_DB_PATH=../agent-observability/obs.db .venv/bin/python -u run_phase5.py --conditions easy_spec --seeds 0 --tasks w01_first_squares --no-cache --output-dir runs/live_trace --cache-dir .cache/live_trace_unused)
   ```
 
 *(Add `OBS_STORE_CONTENT=0` to omit prompts, replies, errors, and tool text payloads from SQLite while keeping keyed HMAC `call_signature` values for stuck-loop detection.)*
