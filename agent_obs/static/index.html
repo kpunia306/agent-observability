@@ -239,7 +239,10 @@ function renderOverview(ov) {
   const banner = document.getElementById("overlapBanner");
   if (ovl.latency_unreliable) {
     banner.style.display = "block";
-    const relTxt = lat.reliable_count > 0 ? ` Serial-only comparison (n=${lat.reliable_count}): p50=${lat.reliable_p50_ms} ms, p95=${lat.reliable_p95_ms} ms.` : "";
+    const llmSt = (lat.by_step_type && lat.by_step_type.llm) || null;
+    const relTxt = (llmSt && llmSt.reliable_count > 0)
+      ? ` Serial LLM comparison (n=${llmSt.reliable_count}): p50=${llmSt.reliable_p50_ms} ms, p95=${llmSt.reliable_p95_ms} ms (vs all LLM n=${llmSt.count}: p50=${llmSt.p50_ms} ms, p95=${llmSt.p95_ms} ms).`
+      : (lat.reliable_count > 0 ? ` Serial-only steps (n=${lat.reliable_count}): p50=${lat.reliable_p50_ms} ms.` : "");
     banner.textContent = `Concurrent Ollama overlap detected on local endpoint: ${ovl.unreliable_runs_n} run(s) / ${ovl.unreliable_steps_n} step(s) overlapped in active intervals — those latencies are marked unreliable.${relTxt}`;
   } else {
     banner.style.display = "none";

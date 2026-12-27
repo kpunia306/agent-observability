@@ -148,6 +148,10 @@ class Phase6DashboardTests(unittest.TestCase):
             self.assertEqual(ov["overlap"]["unreliable_steps_n"], 2)
             self.assertTrue(ov["latency"]["latency_unreliable"])
             self.assertEqual(ov["latency"]["unreliable_count"], 2)
+            llm_st = ov["latency"]["by_step_type"]["llm"]
+            self.assertEqual(llm_st["unreliable_count"], 2)
+            self.assertEqual(llm_st["reliable_count"], 3)
+            self.assertEqual(llm_st["reliable_p50_ms"], 4000.0)
 
             # Filtering down to just task w01 (one single run) MUST STILL remember its Ollama overlap!
             ov_w01 = build_dashboard_overview(conn, price_table=ptable, task_id="w01")

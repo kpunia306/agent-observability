@@ -341,18 +341,32 @@ def compute_latency_stats(
     reliable_ms: list[float] = []
     unreliable_count = 0
     grouped: dict[str, list[float]] = {}
+    grouped_rel: dict[str, list[float]] = {}
+    grouped_unrel_n: dict[str, int] = {}
     for sid, rid, st, dur, cache_hit in conn.execute(sql, params):
         ms = float(dur)
         is_unrel = (sid in overlapped_step_ids) or (st == "llm" and not cache_hit and rid in overlapped_run_ids)
         all_ms.append(ms)
         if is_unrel:
             unreliable_count += 1
+            grouped_unrel_n[st] = grouped_unrel_n.get(st, 0) + 1
         else:
             reliable_ms.append(ms)
+            grouped_rel.setdefault(st, []).append(ms)
         grouped.setdefault(st, []).append(ms)
 
     out = _summarize_ms(all_ms)
-    out["by_step_type"] = {st: _summarize_ms(vals) for st, vals in sorted(grouped.items())}
+    by_st: dict[str, Any] = {}
+    for st, vals in sorted(grouped.items()):
+        entry = _summarize_ms(vals)
+        rel_vals = grouped_rel.get(st, [])
+        rel_s = _summarize_ms(rel_vals)
+        entry["unreliable_count"] = grouped_unrel_n.get(st, 0)
+        entry["reliable_count"] = len(rel_vals)
+        entry["reliable_p50_ms"] = rel_s["p50_ms"]
+        entry["reliable_p95_ms"] = rel_s["p95_ms"]
+        by_st[st] = entry
+    out["by_step_type"] = by_st
     out["unreliable_count"] = unreliable_count
     out["reliable_count"] = len(reliable_ms)
     out["latency_unreliable"] = unreliable_count > 0
